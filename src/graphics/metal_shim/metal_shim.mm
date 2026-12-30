@@ -76,15 +76,20 @@ bool MetalShim::Initialize() {
         m_commandQueue = (__bridge_retained void*)queue;
 
         OL_LOGI("metal", "Metal device: %s", [[device name] UTF8String]);
-        OL_LOGI("metal", "lowPower=%s headless=%s maxThreadgroupMemory=%lu",
-                [device respondsToSelector:@selector(isLowPower)] && [device isLowPower] ? "yes" : "no",
-                [device respondsToSelector:@selector(isHeadless)] && [device isHeadless] ? "yes" : "no",
+        OL_LOGI("metal", "maxThreadgroupMemory=%lu",
                 (unsigned long)[device maxThreadgroupMemoryLength]);
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
         // On iOS, recommendedMaxWorkingSetSize gives a hint for memory pressure.
         if ([device respondsToSelector:@selector(recommendedMaxWorkingSetSize)]) {
             OL_LOGI("metal", "recommendedMaxWorkingSetSize=%lluMB",
                     (unsigned long long)device.recommendedMaxWorkingSetSize / (1024*1024));
+        }
+#elif defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        if ([device respondsToSelector:@selector(isLowPower)]) {
+            OL_LOGI("metal", "lowPower=%s", [device isLowPower] ? "yes" : "no");
+        }
+        if ([device respondsToSelector:@selector(isHeadless)]) {
+            OL_LOGI("metal", "headless=%s", [device isHeadless] ? "yes" : "no");
         }
 #endif
     }
