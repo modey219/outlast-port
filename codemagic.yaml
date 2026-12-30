@@ -44,7 +44,14 @@ workflows:
 
       - name: Verify binary
         script: |
-          APP="build/ios/Release-iphoneos/OutlastPort.app"
+          set -euo pipefail
+          APP=$(find build/ios -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "ERROR: OutlastPort.app not found"
+            find build/ios -maxdepth 5 -type d -name "*.app" || true
+            exit 1
+          fi
+          echo "Found app: $APP"
           ls -la "$APP"
           file "$APP/OutlastPort"
           lipo -info "$APP/OutlastPort"
@@ -52,14 +59,24 @@ workflows:
 
       - name: Package unsigned IPA
         script: |
+          set -euo pipefail
+          APP=$(find build/ios -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "ERROR: OutlastPort.app not found"
+            find build/ios -maxdepth 5 -type d -name "*.app" || true
+            exit 1
+          fi
+          echo "Packaging app: $APP"
+          rm -rf build/ipa
           mkdir -p build/ipa/Payload
-          cp -R build/ios/Release-iphoneos/OutlastPort.app build/ipa/Payload/
-          (cd build/ipa && zip -q -r ../OutlastPort-unsigned-arm64.ipa Payload)
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../OutlastPort-unsigned-arm64.ipa Payload)
           cp build/OutlastPort-unsigned-arm64.ipa OutlastPort-unsigned-arm64.ipa
-          shasum -a 256 OutlastPort-unsigned-arm64.ipa | tee OutlastPort-unsigned-arm64.ipa.sha256
           ls -lh OutlastPort-unsigned-arm64.ipa
+          echo "--- IPA contents (first 20) ---"
+          unzip -l OutlastPort-unsigned-arm64.ipa | head -n 20
+          shasum -a 256 OutlastPort-unsigned-arm64.ipa | tee OutlastPort-unsigned-arm64.ipa.sha256
 
     artifacts:
       - OutlastPort-unsigned-arm64.ipa
       - OutlastPort-unsigned-arm64.ipa.sha256
-      - build/ios/Release-iphoneos/OutlastPort.app/**/*
