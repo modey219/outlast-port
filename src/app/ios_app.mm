@@ -683,13 +683,13 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 - (void)initSubsystemsIfNeeded {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        try {
+        @try {
             bool metalOk = outlast::graphics::MetalShim::Instance().Initialize();
             OL_LOGI("app", "Metal init: %s", metalOk ? "ok" : "failed/stub");
             [self appendLog: metalOk ? @"Metal: initialized." : @"Metal: unavailable (stub)."];
-        } catch (...) { OL_LOGE("app", "Metal init exception"); [self appendLog:@"Metal: exception."]; }
-        try { outlast::platform::AudioSystem::Instance().Initialize(); [self appendLog:@"Audio: initialized (stub)."]; } catch (...) { OL_LOGE("app", "Audio init exception"); }
-        try { outlast::platform::InputSystem::Instance().Initialize(); [self appendLog:@"Input: initialized."]; } catch (...) { OL_LOGE("app", "Input init exception"); }
+        } @catch (...) { OL_LOGE("app", "Metal init exception"); [self appendLog:@"Metal: exception."]; }
+        @try { outlast::platform::AudioSystem::Instance().Initialize(); [self appendLog:@"Audio: initialized (stub)."]; } @catch (...) { OL_LOGE("app", "Audio init exception"); }
+        @try { outlast::platform::InputSystem::Instance().Initialize(); [self appendLog:@"Input: initialized."]; } @catch (...) { OL_LOGE("app", "Input init exception"); }
     });
 }
 
@@ -742,7 +742,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 
 - (void)applicationWillTerminate:(UIApplication *)application {
     (void)application;
-    @try { OL_LOGI("app", "Terminate"); outlast::Logger::Shutdown(); } catch (...) {}
+    @try { OL_LOGI("app", "Terminate"); outlast::Logger::Shutdown(); } @catch (...) {}
 }
 @end
 

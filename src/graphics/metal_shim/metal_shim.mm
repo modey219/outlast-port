@@ -80,9 +80,11 @@ bool MetalShim::Initialize() {
                 (unsigned long)[device maxThreadgroupMemoryLength]);
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
         // On iOS, recommendedMaxWorkingSetSize gives a hint for memory pressure.
-        if ([device respondsToSelector:@selector(recommendedMaxWorkingSetSize)]) {
-            OL_LOGI("metal", "recommendedMaxWorkingSetSize=%lluMB",
-                    (unsigned long long)device.recommendedMaxWorkingSetSize / (1024*1024));
+        if (@available(iOS 16.0, *)) {
+            if ([device respondsToSelector:@selector(recommendedMaxWorkingSetSize)]) {
+                OL_LOGI("metal", "recommendedMaxWorkingSetSize=%lluMB",
+                        (unsigned long long)device.recommendedMaxWorkingSetSize / (1024*1024));
+            }
         }
 #elif defined(TARGET_OS_OSX) && TARGET_OS_OSX
         if ([device respondsToSelector:@selector(isLowPower)]) {
@@ -240,9 +242,18 @@ TextureHandle MetalShim::CreateTexture(const TextureDesc& desc) {
             case TextureFormat::BGRA8: pf = MTLPixelFormatBGRA8Unorm; break;
             case TextureFormat::R8:    pf = MTLPixelFormatR8Unorm; break;
             case TextureFormat::RG8:   pf = MTLPixelFormatRG8Unorm; break;
-            case TextureFormat::BC1:   pf = MTLPixelFormatBC1_RGBA; break;
-            case TextureFormat::BC3:   pf = MTLPixelFormatBC3_RGBA; break;
-            case TextureFormat::BC5:   pf = MTLPixelFormatBC5_RGUnorm; break;
+            case TextureFormat::BC1:
+                if (@available(iOS 16.4, *)) { pf = MTLPixelFormatBC1_RGBA; }
+                else { OL_LOGW("metal", "BC1 not supported on this iOS; falling back to RGBA8 for %s", adjusted.debugName ? adjusted.debugName : "(unnamed)"); pf = MTLPixelFormatRGBA8Unorm; }
+                break;
+            case TextureFormat::BC3:
+                if (@available(iOS 16.4, *)) { pf = MTLPixelFormatBC3_RGBA; }
+                else { OL_LOGW("metal", "BC3 not supported on this iOS; falling back to RGBA8 for %s", adjusted.debugName ? adjusted.debugName : "(unnamed)"); pf = MTLPixelFormatRGBA8Unorm; }
+                break;
+            case TextureFormat::BC5:
+                if (@available(iOS 16.4, *)) { pf = MTLPixelFormatBC5_RGUnorm; }
+                else { OL_LOGW("metal", "BC5 not supported on this iOS; falling back to RGBA8 for %s", adjusted.debugName ? adjusted.debugName : "(unnamed)"); pf = MTLPixelFormatRGBA8Unorm; }
+                break;
         }
 
         MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
