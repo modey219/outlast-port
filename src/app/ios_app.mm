@@ -1,6 +1,5 @@
 #import <UIKit/UIKit.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CALayer.h>
 #import <dispatch/dispatch.h>
 
 #include "core/logger.h"
@@ -12,60 +11,91 @@
 
 #include <string>
 #include <exception>
+#include <sstream>
+#include <cmath>
 
 static std::string SafeDocumentsPath() {
-    try {
-        return outlast::platform::GetDocumentsPath();
-    } catch (...) {
-        return std::string("/var/mobile/Documents");
-    }
+    try { return outlast::platform::GetDocumentsPath(); } catch (...) { return std::string("/var/mobile/Documents"); }
 }
-
 static std::string SafeDocumentsFile(const char* name) {
-    try {
-        return outlast::platform::GetDocumentsFilePath(name);
-    } catch (...) {
-        std::string docs = SafeDocumentsPath();
-        return docs + "/" + (name ? name : "");
-    }
+    try { return outlast::platform::GetDocumentsFilePath(name); }
+    catch (...) { std::string d = SafeDocumentsPath(); return d + "/" + (name ? name : ""); }
 }
 
-@interface OutlastViewController : UIViewController
-@property (nonatomic, strong) CADisplayLink* displayLink;
-@property (nonatomic, strong) UILabel* titleLabel;
-@property (nonatomic, strong) UITextView* detailView;
-@property (nonatomic, assign) BOOL didRunInspection;
+static NSString* S(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()]; }
+
+@interface OutlastSettings : NSObject
+@property (nonatomic, strong) NSString* gameFolder;
+@property (nonatomic, assign) NSInteger maxDepth;
+@property (nonatomic, assign) BOOL scanRootFallback;
+@property (nonatomic, assign) BOOL autoScanOnLaunch;
+@property (nonatomic, assign) BOOL verboseLogging;
++ (instancetype)load;
+- (void)save;
+@end
+
+@implementation OutlastSettings
++ (instancetype)load {
+    OutlastSettings* s = [OutlastSettings new];
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    NSString* folder = [d stringForKey:@"gameFolder"];
+    s.gameFolder = folder.length ? folder : @"Outlast";
+    NSInteger depth = [d objectForKey:@"maxDepth"] ? [d integerForKey:@"maxDepth"] : 5;
+    if (depth < 1) depth = 1;
+    if (depth > 12) depth = 12;
+    s.maxDepth = depth;
+    s.scanRootFallback = [d objectForKey:@"scanRootFallback"] ? [d boolForKey:@"scanRootFallback"] : YES;
+    s.autoScanOnLaunch = [d objectForKey:@"autoScanOnLaunch"] ? [d boolForKey:@"autoScanOnLaunch"] : YES;
+    s.verboseLogging = [d objectForKey:@"verboseLogging"] ? [d boolForKey:@"verboseLogging"] : YES;
+    return s;
+}
+- (void)save {
+    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+    [d setObject:self.gameFolder ?: @"Outlast" forKey:@"gameFolder"];
+    [d setInteger:self.maxDepth forKey:@"maxDepth"];
+    [d setBool:self.scanRootFallback forKey:@"scanRootFallback"];
+    [d setBool:self.autoScanOnLaunch forKey:@"autoScanOnLaunch"];
+    [d setBool:self.verboseLogging forKey:@"verboseLogging"];
+    [d synchronize];
+}
+@end
+
+@interface OutlastViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, strong) OutlastSettings* settings;
+@property (nonatomic, strong) UISegmentedControl* tabs;
+@property (nonatomic, strong) UIView* scanView;
+@property (nonatomic, strong) UIView* settingsView;
+@property (nonatomic, strong) UIView* aboutView;
+@property (nonatomic, strong) UITextView* logView;
+@property (nonatomic, strong) UILabel* statusBadge;
+@property (nonatomic, strong) UIButton* scanButton;
+@property (nonatomic, strong) UITextField* folderField;
+@property (nonatomic, strong) UISlider* depthSlider;
+@property (nonatomic, strong) UILabel* depthLabel;
+@property (nonatomic, strong) UISwitch* fallbackSwitch;
+@property (nonatomic, strong) UISwitch* autoScanSwitch;
+@property (nonatomic, strong) UISwitch* verboseSwitch;
+@property (nonatomic, strong) UILabel* pathsLabel;
+@property (nonatomic, assign) BOOL isScanning;
+@property (nonatomic, assign) BOOL didAutoScan;
 @end
 
 @implementation OutlastViewController
 
-+ (Class)layerClass {
-    // Use a plain CALayer by default for maximum startup compatibility.
-    // Metal-backed rendering will be attached in a later phase.
-    return [CALayer class];
-}
++ (Class)layerClass { return [CALayer class]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     @try {
-        self.view.backgroundColor = [UIColor blackColor];
-        [self buildStatusUI];
-        [self setStatus:@"Outlast Port (Phase 1)"
-                 detail:@"جاهز.\n\n"
-                        "هذه النسخة لا تشغّل اللعبة بعد — وظيفتها فحص ملفات Outlast (نسخة PC) "
-                        "وإخراج تقرير الاستيرادات/الحزم.\n\n"
-                        "ضع ملفات اللعبة هنا ثم أعد فتح التطبيق:\n"
-                        "On My iPad > OutlastPort > Outlast/\n"
-                        "  Binaries/Win64/OLGame.exe (+ DLLs)\n"
-                        "  OLGame/CookedPCConsole/*.upk\n\n"
-                        "سيتم إنشاء:\n"
-                        "- outlast_port.log\n"
-                        "- outlast_inspector_report.txt\n\n"
-                        "Starting in a moment..."];
-
-        OL_LOGI("app", "OutlastViewController viewDidLoad. bounds=%.0fx%.0f scale=%.2f",
-                self.view.bounds.size.width, self.view.bounds.size.height,
-                [UIScreen mainScreen].scale);
+        self.settings = [OutlastSettings load];
+        self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.05 alpha:1.0];
+        [self buildUI];
+        [self applySettingsToUI];
+        [self showTab:0];
+        [self appendLog:@"جاهز. هذه نسخة Phase 1 (فحص ملفات PC فقط، بدون تشغيل اللعبة)."]; 
+        [self appendLog:[NSString stringWithFormat:@"Documents: %s", SafeDocumentsPath().c_str()]];
+        [self updatePathsLabel];
+        OL_LOGI("app", "UI loaded. docs=%s", SafeDocumentsPath().c_str());
     } @catch (NSException* ex) {
         OL_LOGE("app", "viewDidLoad exception: %s", ex.reason.UTF8String ? ex.reason.UTF8String : "unknown");
     }
@@ -73,225 +103,594 @@ static std::string SafeDocumentsFile(const char* name) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    @try {
-        if (self.didRunInspection) return;
-        self.didRunInspection = YES;
-
-        [self setStatus:@"Outlast Port (Phase 1)"
-                 detail:@"جارٍ الفحص...\nScanning Documents/Outlast for PC Outlast files.\nPlease wait."];
-
-        // Run inspection off the main thread so UI stays responsive.
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            [self runPhase1Inspection];
+    if (self.didAutoScan) return;
+    self.didAutoScan = YES;
+    if (self.settings.autoScanOnLaunch) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self runScanTapped];
         });
-    } @catch (NSException* ex) {
-        OL_LOGE("app", "viewDidAppear exception: %s", ex.reason.UTF8String ? ex.reason.UTF8String : "unknown");
+    } else {
+        [self appendLog:@"الفحص التلقائي معطّل من الإعدادات. اضغط 'Run Scan'."];
     }
 }
 
-- (void)buildStatusUI {
-    UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
+- (void)buildUI {
+    UILabel* title = [UILabel new];
     title.translatesAutoresizingMaskIntoConstraints = NO;
     title.text = @"OUTLAST PORT";
-    title.textColor = [UIColor whiteColor];
-    title.font = [UIFont boldSystemFontOfSize:28];
+    title.textColor = [UIColor colorWithRed:0.75 green:1.0 blue:0.78 alpha:1.0];
+    title.font = [UIFont monospacedSystemFontOfSize:30 weight:UIFontWeightBold];
     title.textAlignment = NSTextAlignmentCenter;
-    title.numberOfLines = 1;
-    self.titleLabel = title;
 
-    UILabel* subtitle = [[UILabel alloc] initWithFrame:CGRectZero];
+    UILabel* subtitle = [UILabel new];
     subtitle.translatesAutoresizingMaskIntoConstraints = NO;
-    subtitle.text = @"Phase 1 inspector (PC files) - no gameplay yet";
+    subtitle.text = @"PC Inspector • iPadOS ARM64 • Metal shim";
     subtitle.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
-    subtitle.font = [UIFont systemFontOfSize:13];
+    subtitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     subtitle.textAlignment = NSTextAlignmentCenter;
-    subtitle.numberOfLines = 2;
 
-    UITextView* detail = [[UITextView alloc] initWithFrame:CGRectZero];
-    detail.translatesAutoresizingMaskIntoConstraints = NO;
-    detail.editable = NO;
-    detail.scrollEnabled = YES;
-    detail.selectable = YES;
-    detail.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-    detail.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
-    detail.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    detail.text = @"Starting...";
-    detail.layer.cornerRadius = 8;
-    detail.alwaysBounceVertical = YES;
-    self.detailView = detail;
+    self.statusBadge = [UILabel new];
+    self.statusBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusBadge.text = @"  IDLE  ";
+    self.statusBadge.textColor = [UIColor blackColor];
+    self.statusBadge.backgroundColor = [UIColor colorWithRed:0.7 green:0.9 blue:0.7 alpha:1.0];
+    self.statusBadge.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightBold];
+    self.statusBadge.layer.cornerRadius = 6;
+    self.statusBadge.clipsToBounds = YES;
+    self.statusBadge.textAlignment = NSTextAlignmentCenter;
+
+    self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Scan", @"Settings", @"About"]];
+    self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
+    self.tabs.selectedSegmentIndex = 0;
+    [self.tabs addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
+
+    self.scanView = [self buildScanView];
+    self.settingsView = [self buildSettingsView];
+    self.aboutView = [self buildAboutView];
 
     [self.view addSubview:title];
     [self.view addSubview:subtitle];
-    [self.view addSubview:detail];
+    [self.view addSubview:self.statusBadge];
+    [self.view addSubview:self.tabs];
+    [self.view addSubview:self.scanView];
+    [self.view addSubview:self.settingsView];
+    [self.view addSubview:self.aboutView];
 
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [title.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [title.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
         [title.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
         [title.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
 
-        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:6],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2],
         [subtitle.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
         [subtitle.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
 
-        [detail.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:14],
-        [detail.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [detail.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [detail.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [self.statusBadge.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:8],
+        [self.statusBadge.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.statusBadge.heightAnchor constraintEqualToConstant:24],
+        [self.statusBadge.widthAnchor constraintGreaterThanOrEqualToConstant:90],
+
+        [self.tabs.topAnchor constraintEqualToAnchor:self.statusBadge.bottomAnchor constant:10],
+        [self.tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+
+        [self.scanView.topAnchor constraintEqualToAnchor:self.tabs.bottomAnchor constant:10],
+        [self.scanView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.scanView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [self.scanView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
+
+        [self.settingsView.topAnchor constraintEqualToAnchor:self.scanView.topAnchor],
+        [self.settingsView.leadingAnchor constraintEqualToAnchor:self.scanView.leadingAnchor],
+        [self.settingsView.trailingAnchor constraintEqualToAnchor:self.scanView.trailingAnchor],
+        [self.settingsView.bottomAnchor constraintEqualToAnchor:self.scanView.bottomAnchor],
+
+        [self.aboutView.topAnchor constraintEqualToAnchor:self.scanView.topAnchor],
+        [self.aboutView.leadingAnchor constraintEqualToAnchor:self.scanView.leadingAnchor],
+        [self.aboutView.trailingAnchor constraintEqualToAnchor:self.scanView.trailingAnchor],
+        [self.aboutView.bottomAnchor constraintEqualToAnchor:self.scanView.bottomAnchor],
     ]];
 }
 
-- (void)setStatus:(NSString*)title detail:(NSString*)detail {
-    void (^block)(void) = ^{
-        if (title) self.titleLabel.text = title;
-        if (detail) self.detailView.text = detail;
-    };
-    if ([NSThread isMainThread]) block();
-    else dispatch_async(dispatch_get_main_queue(), block);
+- (UIView*)buildScanView {
+    UIView* v = [UIView new];
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.scanButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.scanButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scanButton setTitle:@"Run Scan" forState:UIControlStateNormal];
+    self.scanButton.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    [self.scanButton setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    self.scanButton.backgroundColor = [UIColor colorWithRed:0.62 green:0.95 blue:0.66 alpha:1.0];
+    self.scanButton.layer.cornerRadius = 10;
+    [self.scanButton addTarget:self action:@selector(runScanTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton* clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    clearBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [clearBtn setTitle:@"Clear Log" forState:UIControlStateNormal];
+    clearBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    [clearBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    clearBtn.backgroundColor = [UIColor colorWithWhite:0.22 alpha:1.0];
+    clearBtn.layer.cornerRadius = 10;
+    [clearBtn addTarget:self action:@selector(clearLogTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton* copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    copyBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [copyBtn setTitle:@"Copy Paths" forState:UIControlStateNormal];
+    copyBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    [copyBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    copyBtn.backgroundColor = [UIColor colorWithWhite:0.22 alpha:1.0];
+    copyBtn.layer.cornerRadius = 10;
+    [copyBtn addTarget:self action:@selector(copyPathsTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.pathsLabel = [UILabel new];
+    self.pathsLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pathsLabel.textColor = [UIColor colorWithWhite:0.8 alpha:1.0];
+    self.pathsLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    self.pathsLabel.numberOfLines = 0;
+
+    self.logView = [UITextView new];
+    self.logView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.logView.editable = NO;
+    self.logView.selectable = YES;
+    self.logView.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    self.logView.textColor = [UIColor colorWithRed:0.80 green:0.95 blue:0.82 alpha:1.0];
+    self.logView.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    self.logView.layer.cornerRadius = 10;
+    self.logView.text = @"";
+
+    [v addSubview:self.scanButton];
+    [v addSubview:copyBtn];
+    [v addSubview:clearBtn];
+    [v addSubview:self.pathsLabel];
+    [v addSubview:self.logView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scanButton.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [self.scanButton.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [self.scanButton.heightAnchor constraintEqualToConstant:44],
+        [self.scanButton.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.38],
+
+        [copyBtn.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [copyBtn.leadingAnchor constraintEqualToAnchor:self.scanButton.trailingAnchor constant:8],
+        [copyBtn.heightAnchor constraintEqualToConstant:44],
+        [copyBtn.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.28],
+
+        [clearBtn.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [clearBtn.leadingAnchor constraintEqualToAnchor:copyBtn.trailingAnchor constant:8],
+        [clearBtn.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [clearBtn.heightAnchor constraintEqualToConstant:44],
+
+        [self.pathsLabel.topAnchor constraintEqualToAnchor:self.scanButton.bottomAnchor constant:8],
+        [self.pathsLabel.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:2],
+        [self.pathsLabel.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-2],
+
+        [self.logView.topAnchor constraintEqualToAnchor:self.pathsLabel.bottomAnchor constant:8],
+        [self.logView.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [self.logView.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [self.logView.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+    ]];
+    return v;
 }
 
-- (void)appendDetail:(NSString*)line {
+- (UIView*)buildSettingsView {
+    UIView* v = [UIView new];
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIScrollView* scroll = [UIScrollView new];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [v addSubview:scroll];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+    ]];
+
+    UIStackView* stack = [UIStackView new];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 14;
+    [scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:8],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:4],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-4],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-8],
+    ]];
+
+    UILabel* hint = [self label:@"إعدادات الفحص. التطبيق يفحص ملفات Outlast (نسخة PC) ويكتب تقرير imports/حزم UE3. لا ينسخ اللعبة ولا يشغّلها." size:13 color:[UIColor colorWithWhite:0.82 alpha:1.0]];
+    hint.numberOfLines = 0;
+    [stack addArrangedSubview:hint];
+
+    // Game folder card
+    UIView* folderBox = [UIView new];
+    self.folderField = [UITextField new];
+    self.folderField.translatesAutoresizingMaskIntoConstraints = NO;
+    self.folderField.placeholder = @"Outlast";
+    self.folderField.textColor = [UIColor whiteColor];
+    self.folderField.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+    self.folderField.layer.cornerRadius = 8;
+    self.folderField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0,0,10,10)];
+    self.folderField.leftViewMode = UITextFieldViewModeAlways;
+    self.folderField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.folderField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.folderField.delegate = self;
+    self.folderField.returnKeyType = UIReturnKeyDone;
+    UILabel* folderSub = [self label:@"مثال: Outlast  (سيُفحص Documents/Outlast). اتركه فارغاً لفحص Documents مباشرة." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
+    folderSub.numberOfLines = 0;
+    UIStackView* folderStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.folderField, folderSub]];
+    folderStack.axis = UILayoutConstraintAxisVertical; folderStack.spacing = 8;
+    folderStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [folderBox addSubview:folderStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.folderField.heightAnchor constraintEqualToConstant:42],
+        [folderStack.topAnchor constraintEqualToAnchor:folderBox.topAnchor],
+        [folderStack.leadingAnchor constraintEqualToAnchor:folderBox.leadingAnchor],
+        [folderStack.trailingAnchor constraintEqualToAnchor:folderBox.trailingAnchor],
+        [folderStack.bottomAnchor constraintEqualToAnchor:folderBox.bottomAnchor],
+    ]];
+    [stack addArrangedSubview:[self cardWithTitle:@"Game Folder (inside Documents)" body:folderBox]];
+
+    // Depth card
+    UIView* depthBox = [UIView new];
+    self.depthLabel = [self label:@"Depth: 5" size:13 color:[UIColor whiteColor]];
+    self.depthSlider = [UISlider new];
+    self.depthSlider.minimumValue = 1;
+    self.depthSlider.maximumValue = 12;
+    self.depthSlider.continuous = YES;
+    [self.depthSlider addTarget:self action:@selector(depthChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel* depthSub = [self label:@"أعلى = يفحص مجلدات أعمق (أبطأ قليلاً). 5 مناسب لبنية Outlast." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
+    depthSub.numberOfLines = 0;
+    UIStackView* depthStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.depthLabel, self.depthSlider, depthSub]];
+    depthStack.axis = UILayoutConstraintAxisVertical; depthStack.spacing = 8; depthStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [depthBox addSubview:depthStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [depthStack.topAnchor constraintEqualToAnchor:depthBox.topAnchor],[depthStack.leadingAnchor constraintEqualToAnchor:depthBox.leadingAnchor],
+        [depthStack.trailingAnchor constraintEqualToAnchor:depthBox.trailingAnchor],[depthStack.bottomAnchor constraintEqualToAnchor:depthBox.bottomAnchor],
+    ]];
+    [stack addArrangedSubview:[self cardWithTitle:@"Scan Depth" body:depthBox]];
+
+    // Behavior card
+    UIView* behaviorBox = [UIView new];
+    self.fallbackSwitch = [UISwitch new];
+    self.autoScanSwitch = [UISwitch new];
+    self.verboseSwitch = [UISwitch new];
+    UIStackView* r1 = [self switchRow:@"Scan Documents root if folder empty" sw:self.fallbackSwitch];
+    UIStackView* r2 = [self switchRow:@"Auto-scan on launch" sw:self.autoScanSwitch];
+    UIStackView* r3 = [self switchRow:@"Verbose logging" sw:self.verboseSwitch];
+    UIStackView* behaviorStack = [[UIStackView alloc] initWithArrangedSubviews:@[r1,r2,r3]];
+    behaviorStack.axis = UILayoutConstraintAxisVertical; behaviorStack.spacing = 10; behaviorStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [behaviorBox addSubview:behaviorStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [behaviorStack.topAnchor constraintEqualToAnchor:behaviorBox.topAnchor],[behaviorStack.leadingAnchor constraintEqualToAnchor:behaviorBox.leadingAnchor],
+        [behaviorStack.trailingAnchor constraintEqualToAnchor:behaviorBox.trailingAnchor],[behaviorStack.bottomAnchor constraintEqualToAnchor:behaviorBox.bottomAnchor],
+    ]];
+    [stack addArrangedSubview:[self cardWithTitle:@"Behavior" body:behaviorBox]];
+
+    UIButton* save = [UIButton buttonWithType:UIButtonTypeSystem];
+    [save setTitle:@"Save Settings" forState:UIControlStateNormal];
+    save.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    [save setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    save.backgroundColor = [UIColor colorWithRed:0.62 green:0.95 blue:0.66 alpha:1.0];
+    save.layer.cornerRadius = 10;
+    save.translatesAutoresizingMaskIntoConstraints = NO;
+    [save.heightAnchor constraintEqualToConstant:44].active = YES;
+    [save addTarget:self action:@selector(saveSettingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:save];
+
+    UIButton* reset = [UIButton buttonWithType:UIButtonTypeSystem];
+    [reset setTitle:@"Reset Defaults" forState:UIControlStateNormal];
+    reset.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    [reset setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    reset.backgroundColor = [UIColor colorWithWhite:0.22 alpha:1.0];
+    reset.layer.cornerRadius = 10;
+    reset.translatesAutoresizingMaskIntoConstraints = NO;
+    [reset.heightAnchor constraintEqualToConstant:42].active = YES;
+    [reset addTarget:self action:@selector(resetSettingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:reset];
+
+    return v;
+}
+
+- (UIView*)buildAboutView {
+    UIView* v = [UIView new];
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+    UITextView* tv = [UITextView new];
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    tv.editable = NO;
+    tv.selectable = YES;
+    tv.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    tv.textColor = [UIColor colorWithWhite:0.9 alpha:1.0];
+    tv.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    tv.layer.cornerRadius = 10;
+    tv.text =
+    @"Outlast Port (Native Wrapper) — Phase 1\n"
+     "Version: 0.2.0\n"
+     "Target: iPadOS ARM64 (A13 / iPad 9) • Metal\n\n"
+     "ما الذي يفعله هذا الإصدار:\n"
+     "- يفحص ملفات Outlast (نسخة PC/Windows) داخل Documents\n"
+     "- يقرأ ترويسات PE (OLGame.exe) ويستخرج DLL imports\n"
+     "- يصنّف حزم UE3 (UPK/PAK/TFC) وملفات أخرى\n"
+     "- يكتب outlast_port.log + outlast_inspector_report.txt\n\n"
+     "ما الذي لا يفعله بعد:\n"
+     "- لا يشغّل OLGame.exe (x86/x64 Win32/DirectX) مباشرة على ARM64\n"
+     "- لا توجد ترجمة x86→ARM ولا Wine\n\n"
+     "الخطة (المراحل القادمة):\n"
+     "1) قراءة تقرير imports الحقيقي من جهازك\n"
+     "2) بناء Loader/Runtime UE3 ARM64 للأصول (CookedPCConsole)\n"
+     "3) شيمات D3D9→Metal + XInput→GCController + XAudio→AVAudio\n"
+     "4) مدير ذاكرة صارم (<1.81GB) وخفض mipmaps\n\n"
+     "القيود:\n"
+     "- iPad 9 RAM 3GB، سقف عملي ~1.81GB\n"
+     "- يجب وضع ملفات اللعبة يدوياً (لا يتم تضمين أصول اللعبة)\n\n"
+     "الاستخدام:\n"
+     "Files > On My iPad > OutlastPort > Outlast/\n"
+     "  Binaries/Win64/OLGame.exe + DLLs\n"
+     "  OLGame/CookedPCConsole/*.upk *.tfc\n"
+     "ثم Run Scan وأرسل ملفي اللوق/التقرير.";
+    [v addSubview:tv];
+    [NSLayoutConstraint activateConstraints:@[
+        [tv.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+    ]];
+    return v;
+}
+
+- (UIView*)cardWithTitle:(NSString*)title body:(UIView*)body {
+    UIView* card = [UIView new];
+    card.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1.0];
+    card.layer.cornerRadius = 10;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel* t = [self label:title size:14 color:[UIColor colorWithRed:0.75 green:1.0 blue:0.78 alpha:1.0]];
+    t.font = [UIFont boldSystemFontOfSize:14];
+    body.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:t];
+    [card addSubview:body];
+    [NSLayoutConstraint activateConstraints:@[
+        [t.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [t.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [body.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:10],
+        [body.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [body.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [body.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    return card;
+}
+
+- (UIStackView*)switchRow:(NSString*)text sw:(UISwitch*)sw {
+    UILabel* l = [self label:text size:13 color:[UIColor whiteColor]];
+    l.numberOfLines = 0;
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[l, sw]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    return row;
+}
+
+- (UILabel*)label:(NSString*)text size:(CGFloat)size color:(UIColor*)color {
+    UILabel* l = [UILabel new];
+    l.text = text;
+    l.font = [UIFont systemFontOfSize:size];
+    l.textColor = color;
+    l.numberOfLines = 0;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    return l;
+}
+
+- (void)applySettingsToUI {
+    self.folderField.text = self.settings.gameFolder;
+    self.depthSlider.value = (float)self.settings.maxDepth;
+    self.depthLabel.text = [NSString stringWithFormat:@"Depth: %ld", (long)self.settings.maxDepth];
+    self.fallbackSwitch.on = self.settings.scanRootFallback;
+    self.autoScanSwitch.on = self.settings.autoScanOnLaunch;
+    self.verboseSwitch.on = self.settings.verboseLogging;
+    [self updatePathsLabel];
+}
+
+- (void)pullSettingsFromUI {
+    NSString* folder = [self.folderField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    self.settings.gameFolder = folder.length ? folder : @"Outlast";
+    self.settings.maxDepth = (NSInteger)lroundf(self.depthSlider.value);
+    self.settings.scanRootFallback = self.fallbackSwitch.on;
+    self.settings.autoScanOnLaunch = self.autoScanSwitch.on;
+    self.settings.verboseLogging = self.verboseSwitch.on;
+}
+
+- (void)updatePathsLabel {
+    std::string docs = SafeDocumentsPath();
+    std::string folder = std::string([self.settings.gameFolder UTF8String] ?: "Outlast");
+    std::string scan = SafeDocumentsFile(folder.c_str());
+    std::string logp = SafeDocumentsFile("outlast_port.log");
+    std::string rep = SafeDocumentsFile("outlast_inspector_report.txt");
+    self.pathsLabel.text = [NSString stringWithFormat:@"Scan: %s\nLog: %s\nReport: %s", scan.c_str(), logp.c_str(), rep.c_str()];
+}
+
+- (void)tabChanged:(UISegmentedControl*)seg { [self showTab:seg.selectedSegmentIndex]; }
+- (void)showTab:(NSInteger)idx {
+    self.scanView.hidden = idx != 0;
+    self.settingsView.hidden = idx != 1;
+    self.aboutView.hidden = idx != 2;
+}
+
+- (void)depthChanged:(UISlider*)slider {
+    NSInteger v = (NSInteger)lroundf(slider.value);
+    self.depthLabel.text = [NSString stringWithFormat:@"Depth: %ld", (long)v];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField*)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)saveSettingsTapped {
+    [self.folderField resignFirstResponder];
+    [self pullSettingsFromUI];
+    [self.settings save];
+    [self updatePathsLabel];
+    [self appendLog:@"تم حفظ الإعدادات."];
+    [self setBadge:@"SAVED" color:[UIColor colorWithRed:0.75 green:0.9 blue:1.0 alpha:1.0]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self.isScanning) [self setBadge:@"IDLE" color:[UIColor colorWithRed:0.7 green:0.9 blue:0.7 alpha:1.0]];
+    });
+}
+
+- (void)resetSettingsTapped {
+    self.settings = [OutlastSettings new];
+    self.settings.gameFolder = @"Outlast";
+    self.settings.maxDepth = 5;
+    self.settings.scanRootFallback = YES;
+    self.settings.autoScanOnLaunch = YES;
+    self.settings.verboseLogging = YES;
+    [self.settings save];
+    [self applySettingsToUI];
+    [self appendLog:@"تمت إعادة الإعدادات الافتراضية."];
+}
+
+- (void)copyPathsTapped {
+    [self updatePathsLabel];
+    UIPasteboard.generalPasteboard.string = self.pathsLabel.text ?: @"";
+    [self appendLog:@"تم نسخ المسارات."];
+}
+
+- (void)clearLogTapped {
+    self.logView.text = @"";
+    [self appendLog:@"Log cleared."];
+}
+
+- (void)setBadge:(NSString*)text color:(UIColor*)color {
+    void (^b)(void) = ^{ self.statusBadge.text = [NSString stringWithFormat:@"  %@  ", text]; self.statusBadge.backgroundColor = color; };
+    if ([NSThread isMainThread]) b(); else dispatch_async(dispatch_get_main_queue(), b);
+}
+
+- (void)appendLog:(NSString*)line {
     if (!line) return;
-    void (^block)(void) = ^{
-        NSString* current = self.detailView.text ?: @"";
-        self.detailView.text = [current stringByAppendingFormat:@"\n%@", line];
-        NSRange bottom = NSMakeRange(self.detailView.text.length > 0 ? self.detailView.text.length - 1 : 0, 1);
-        [self.detailView scrollRangeToVisible:bottom];
+    void (^b)(void) = ^{
+        NSDateFormatter* f = [NSDateFormatter new];
+        [f setDateFormat:@"HH:mm:ss"];
+        NSString* ts = [f stringFromDate:[NSDate date]];
+        NSString* cur = self.logView.text ?: @"";
+        self.logView.text = [cur stringByAppendingFormat:@"%@[%@] %@\n", cur.length ? @"" : @"", ts, line];
+        NSRange r = NSMakeRange(self.logView.text.length > 0 ? self.logView.text.length - 1 : 0, 1);
+        [self.logView scrollRangeToVisible:r];
     };
-    if ([NSThread isMainThread]) block();
-    else dispatch_async(dispatch_get_main_queue(), block);
+    if ([NSThread isMainThread]) b(); else dispatch_async(dispatch_get_main_queue(), b);
 }
 
-- (void)runPhase1Inspection {
+- (void)runScanTapped {
+    if (self.isScanning) {
+        [self appendLog:@"الفحص جارٍ بالفعل..."];
+        return;
+    }
+    [self.folderField resignFirstResponder];
+    [self pullSettingsFromUI];
+    [self.settings save];
+    [self updatePathsLabel];
+
+    self.isScanning = YES;
+    self.scanButton.enabled = NO;
+    self.scanButton.alpha = 0.5;
+    [self setBadge:@"SCANNING" color:[UIColor colorWithRed:1.0 green:0.9 blue:0.55 alpha:1.0]];
+    [self appendLog:@"=== بدء الفحص ==="];
+    [self appendLog:[NSString stringWithFormat:@"Folder: %@ | depth=%ld | fallback=%@",
+                     self.settings.gameFolder, (long)self.settings.maxDepth, self.settings.scanRootFallback ? @"YES" : @"NO"]];
+
+    OutlastSettings* snapshot = [OutlastSettings new];
+    snapshot.gameFolder = self.settings.gameFolder;
+    snapshot.maxDepth = self.settings.maxDepth;
+    snapshot.scanRootFallback = self.settings.scanRootFallback;
+    snapshot.verboseLogging = self.settings.verboseLogging;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self runScanWithSettings:snapshot];
+    });
+}
+
+- (void)runScanWithSettings:(OutlastSettings*)cfg {
     @try {
         std::string docs = SafeDocumentsPath();
         std::string logPath = SafeDocumentsFile("outlast_port.log");
         std::string reportPath = SafeDocumentsFile("outlast_inspector_report.txt");
 
-        OL_LOGI("app", "Phase 1 inspection starting. Documents=%s", docs.c_str());
-        [self appendDetail:[NSString stringWithFormat:@"Documents: %s", docs.c_str()]];
-        [self appendDetail:[NSString stringWithFormat:@"Log: %s", logPath.c_str()]];
-        [self appendDetail:[NSString stringWithFormat:@"Report: %s", reportPath.c_str()]];
+        try { outlast::platform::EnsureDirectory(docs); } catch (...) {}
+        try { outlast::Logger::Init(logPath.c_str()); } catch (...) {}
+
+        OL_LOGI("app", "=== Manual scan requested ===");
+        OL_LOGI("app", "Documents: %s", docs.c_str());
+        OL_LOGI("app", "Folder: %s depth=%ld fallback=%d verbose=%d",
+                [cfg.gameFolder UTF8String], (long)cfg.maxDepth, cfg.scanRootFallback ? 1 : 0, cfg.verboseLogging ? 1 : 0);
+
+        [self appendLog:[NSString stringWithFormat:@"Documents: %s", docs.c_str()]];
+
+        outlast::loader::InspectorOptions opt;
+        opt.gameSubdir = std::string(cfg.gameFolder.UTF8String ? cfg.gameFolder.UTF8String : "Outlast");
+        opt.maxDepth = (int)cfg.maxDepth;
+        opt.scanDocumentsRootFallback = cfg.scanRootFallback;
 
         int rc = 1;
         try {
-            rc = outlast::loader::RunInspector(docs, "Outlast");
+            rc = outlast::loader::RunInspector(docs, opt);
         } catch (const std::exception& e) {
-            OL_LOGE("app", "RunInspector(Outlast) exception: %s", e.what());
-            [self appendDetail:[NSString stringWithFormat:@"Inspector exception: %s", e.what()]];
+            OL_LOGE("app", "RunInspector exception: %s", e.what());
+            [self appendLog:[NSString stringWithFormat:@"Inspector exception: %s", e.what()]];
+            rc = 2;
         } catch (...) {
-            OL_LOGE("app", "RunInspector(Outlast) unknown exception");
-            [self appendDetail:@"Inspector exception: unknown"];
+            OL_LOGE("app", "RunInspector unknown exception");
+            [self appendLog:@"Inspector exception: unknown"];
+            rc = 2;
         }
 
-        if (rc != 0) {
-            OL_LOGW("app", "Inspector returned rc=%d. Will also scan Documents root for loose binaries...", rc);
-            [self appendDetail:@"لم يتم العثور على ملفات في Documents/Outlast. سيتم فحص جذر Documents..."];
-            try {
-                (void)outlast::loader::RunInspector(docs, "");
-            } catch (const std::exception& e) {
-                OL_LOGE("app", "RunInspector(root) exception: %s", e.what());
-                [self appendDetail:[NSString stringWithFormat:@"Root scan exception: %s", e.what()]];
-            } catch (...) {
-                OL_LOGE("app", "RunInspector(root) unknown exception");
-                [self appendDetail:@"Root scan exception: unknown"];
-            }
+        if (rc != 0 && cfg.scanRootFallback && !opt.gameSubdir.empty()) {
+            [self appendLog:@"لم تُوجد ملفات في مجلد اللعبة. جاري فحص جذر Documents..."];
+            outlast::loader::InspectorOptions rootOpt = opt;
+            rootOpt.gameSubdir = "";
+            try { rc = outlast::loader::RunInspector(docs, rootOpt); } catch (...) { OL_LOGE("app", "Root fallback scan failed"); }
         }
 
-        // Initialize subsystems (stubs) so we validate startup on device.
-        // Do this after inspection; failures must not crash the app.
+        // Init subsystems once (safe).
+        [self initSubsystemsIfNeeded];
+
+        NSString* result = (rc == 0)
+            ? @"تم العثور على ملفات وكتابة التقرير."
+            : @"لم يتم العثور على ملفات لعبة واضحة. تأكد من نسخ ملفات Outlast PC ثم أعد الفحص.";
+        [self appendLog:result];
+        [self appendLog:[NSString stringWithFormat:@"Log: %s", logPath.c_str()]];
+        [self appendLog:[NSString stringWithFormat:@"Report: %s", reportPath.c_str()]];
+        [self appendLog:@"أرسل هذين الملفين للمطور للمتابعة في Phase 2."];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isScanning = NO;
+            self.scanButton.enabled = YES;
+            self.scanButton.alpha = 1.0;
+            if (rc == 0) [self setBadge:@"DONE" color:[UIColor colorWithRed:0.62 green:0.95 blue:0.66 alpha:1.0]];
+            else [self setBadge:@"NO FILES" color:[UIColor colorWithRed:1.0 green:0.75 blue:0.55 alpha:1.0]];
+        });
+        OL_LOGI("app", "Scan finished rc=%d", rc);
+    } @catch (NSException* ex) {
+        OL_LOGE("app", "Scan NSException: %s", ex.reason.UTF8String ? ex.reason.UTF8String : "unknown");
+        [self appendLog:[NSString stringWithFormat:@"Fatal NSException: %@", ex.reason ?: @"unknown"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isScanning = NO; self.scanButton.enabled = YES; self.scanButton.alpha = 1.0;
+            [self setBadge:@"ERROR" color:[UIColor colorWithRed:1.0 green:0.55 blue:0.55 alpha:1.0]];
+        });
+    }
+}
+
+- (void)initSubsystemsIfNeeded {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         try {
             bool metalOk = outlast::graphics::MetalShim::Instance().Initialize();
-            if (!metalOk) {
-                OL_LOGW("app", "Metal shim unavailable (stub mode / init failed).");
-                [self appendDetail:@"Metal: unavailable (stub). هذا طبيعي في بعض الحالات."];
-            } else {
-                [self appendDetail:@"Metal: initialized OK."];
-            }
-        } catch (const std::exception& e) {
-            OL_LOGE("app", "Metal init exception: %s", e.what());
-            [self appendDetail:[NSString stringWithFormat:@"Metal init exception: %s", e.what()]];
-        } catch (...) {
-            OL_LOGE("app", "Metal init unknown exception");
-            [self appendDetail:@"Metal init exception: unknown"];
-        }
-
-        try {
-            outlast::platform::AudioSystem::Instance().Initialize();
-            [self appendDetail:@"Audio: initialized (stub)."];
-        } catch (...) {
-            OL_LOGE("app", "Audio init exception");
-            [self appendDetail:@"Audio: init exception."];
-        }
-
-        try {
-            outlast::platform::InputSystem::Instance().Initialize();
-            [self appendDetail:@"Input: initialized."];
-        } catch (...) {
-            OL_LOGE("app", "Input init exception");
-            [self appendDetail:@"Input: init exception."];
-        }
-
-        [self startInputPollingIfNeeded];
-
-        const std::string finalMsg =
-            "اكتمل الفحص.\n\n"
-            "أرسل هذين الملفين للمطور:\n- outlast_port.log\n- outlast_inspector_report.txt\n\n"
-            "المسار:\n" + logPath + "\n" + reportPath + "\n\n"
-            "إذا كان التقرير فارغاً: انسخ ملفات نسخة الكمبيوتر إلى Documents/Outlast/ ثم أعد فتح التطبيق.\n"
-            "مهم: هذا Phase 1 (فحص فقط). تشغيل اللعبة يحتاج مرحلة ترجمة/شيمات UE3+Metal.";
-
-        [self appendDetail:[NSString stringWithUTF8String:finalMsg.c_str()]];
-        [self setStatus:@"Phase 1 Complete" detail:self.detailView.text];
-        OL_LOGI("app", "Phase 1 inspection complete. See outlast_port.log and outlast_inspector_report.txt in Documents.");
-    } @catch (NSException* ex) {
-        const char* reason = ex.reason.UTF8String ? ex.reason.UTF8String : "unknown";
-        OL_LOGE("app", "runPhase1Inspection NSException: %s", reason);
-        [self appendDetail:[NSString stringWithFormat:@"Fatal NSException: %@", ex.reason ?: @"unknown"]];
-    } @catch (const std::exception& e) {
-        OL_LOGE("app", "runPhase1Inspection std::exception: %s", e.what());
-        [self appendDetail:[NSString stringWithFormat:@"Fatal exception: %s", e.what()]];
-    } @catch (...) {
-        OL_LOGE("app", "runPhase1Inspection unknown fatal error");
-        [self appendDetail:@"Fatal unknown error."];
-    }
-}
-
-- (void)startInputPollingIfNeeded {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            if (self.displayLink) return;
-            self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-            if (@available(iOS 15.0, *)) {
-                self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(15.0, 30.0, 30.0);
-            } else {
-                self.displayLink.preferredFramesPerSecond = 30;
-            }
-            [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-            OL_LOGI("app", "DisplayLink started for input polling.");
-        } @catch (NSException* ex) {
-            OL_LOGW("app", "DisplayLink setup failed: %s", ex.reason.UTF8String ? ex.reason.UTF8String : "unknown");
-        }
+            OL_LOGI("app", "Metal init: %s", metalOk ? "ok" : "failed/stub");
+            [self appendLog: metalOk ? @"Metal: initialized." : @"Metal: unavailable (stub)."];
+        } catch (...) { OL_LOGE("app", "Metal init exception"); [self appendLog:@"Metal: exception."]; }
+        try { outlast::platform::AudioSystem::Instance().Initialize(); [self appendLog:@"Audio: initialized (stub)."]; } catch (...) { OL_LOGE("app", "Audio init exception"); }
+        try { outlast::platform::InputSystem::Instance().Initialize(); [self appendLog:@"Input: initialized."]; } catch (...) { OL_LOGE("app", "Input init exception"); }
     });
-}
-
-- (void)tick:(CADisplayLink*)link {
-    (void)link;
-    @try {
-        outlast::platform::InputSystem::Instance().Poll();
-    } @catch (...) {
-        // Never let polling crash the run loop.
-    }
-}
-
-- (void)dealloc {
-    if (self.displayLink) {
-        [self.displayLink invalidate];
-        self.displayLink = nil;
-    }
-    try { outlast::platform::InputSystem::Instance().Shutdown(); } catch (...) {}
-    try { outlast::platform::AudioSystem::Instance().Shutdown(); } catch (...) {}
-    try { outlast::graphics::MetalShim::Instance().Shutdown(); } catch (...) {}
 }
 
 @end
@@ -301,103 +700,56 @@ static std::string SafeDocumentsFile(const char* name) {
 @end
 
 @implementation OutlastAppDelegate
-
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    (void)application;
-    (void)launchOptions;
-
+    (void)application; (void)launchOptions;
     @try {
         std::string docs = SafeDocumentsPath();
-        try {
-            outlast::platform::EnsureDirectory(docs);
-        } catch (...) {
-            // Best effort.
-        }
-
-        std::string logPath = SafeDocumentsFile("outlast_port.log");
-        try {
-            outlast::Logger::Init(logPath.c_str());
-        } catch (...) {
-            // Logging unavailable; continue.
-        }
-
-        OL_LOGI("app", "Outlast iOS wrapper (Phase 1) launching.");
-        OL_LOGI("app", "Documents: %s", docs.c_str());
-        OL_LOGI("app", "Log: %s", logPath.c_str());
+        try { outlast::platform::EnsureDirectory(docs); } catch (...) {}
+        try { outlast::Logger::Init(SafeDocumentsFile("outlast_port.log").c_str()); } catch (...) {}
+        OL_LOGI("app", "Outlast iOS wrapper (Phase 1 UI) launching. docs=%s", docs.c_str());
 
         self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
-        OutlastViewController* vc = [[OutlastViewController alloc] init];
-        self.window.rootViewController = vc;
+        OutlastViewController* vc = [OutlastViewController new];
+        UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        nav.navigationBarHidden = YES;
+        self.window.rootViewController = nav;
         self.window.backgroundColor = [UIColor blackColor];
         [self.window makeKeyAndVisible];
-
-        OL_LOGI("app", "UI presented.");
         return YES;
     } @catch (NSException* ex) {
-        // Last-resort fallback UI.
-        NSLog(@"OutlastPort launch NSException: %@", ex);
+        NSLog(@"Launch exception: %@", ex);
         self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
-        UIViewController* vc = [[UIViewController alloc] init];
+        UIViewController* vc = [UIViewController new];
         vc.view.backgroundColor = [UIColor blackColor];
-        UILabel* label = [[UILabel alloc] initWithFrame:CGRectInset(vc.view.bounds, 20, 80)];
-        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        label.numberOfLines = 0;
-        label.textColor = [UIColor whiteColor];
-        label.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-        label.text = [NSString stringWithFormat:@"OutlastPort launch error:\n%@\n\nDocuments:\n%s",
-                      ex.reason ?: @"unknown", SafeDocumentsPath().c_str()];
-        [vc.view addSubview:label];
-        self.window.rootViewController = vc;
-        [self.window makeKeyAndVisible];
+        UILabel* l = [[UILabel alloc] initWithFrame:CGRectInset(vc.view.bounds, 20, 80)];
+        l.numberOfLines = 0; l.textColor = [UIColor whiteColor];
+        l.text = [NSString stringWithFormat:@"Launch error:\n%@", ex.reason ?: @"unknown"];
+        [vc.view addSubview:l];
+        self.window.rootViewController = vc; [self.window makeKeyAndVisible];
         return YES;
-    } @catch (const std::exception& e) {
-        NSLog(@"OutlastPort launch std::exception: %s", e.what());
-        return YES;
-    } @catch (...) {
-        NSLog(@"OutlastPort launch unknown error");
-        return YES;
-    }
-}
-
-- (void)applicationWillTerminate:(UIApplication *)application {
-    (void)application;
-    @try {
-        OL_LOGI("app", "Application will terminate.");
-        outlast::Logger::Shutdown();
-    } @catch (...) {
     }
 }
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
     (void)application;
     @try {
-        const auto& stats = outlast::graphics::MetalShim::Instance().GetMemoryStats();
-        OL_LOGE("app", "MEMORY WARNING. tracked peak=%llu texture=%llu mesh=%llu rt=%llu misc=%llu failures=%u",
-                (unsigned long long)stats.peakBytesUsed,
-                (unsigned long long)stats.textureBytesUsed,
-                (unsigned long long)stats.meshBytesUsed,
-                (unsigned long long)stats.renderTargetBytesUsed,
-                (unsigned long long)stats.miscBytesUsed,
-                stats.allocationFailures);
-    } @catch (...) {
-    }
+        const auto& s = outlast::graphics::MetalShim::Instance().GetMemoryStats();
+        OL_LOGE("app", "MEMORY WARNING tracked=%llu peak=%llu failures=%u",
+                (unsigned long long)(s.textureBytesUsed+s.meshBytesUsed+s.renderTargetBytesUsed+s.miscBytesUsed),
+                (unsigned long long)s.peakBytesUsed, s.allocationFailures);
+    } @catch (...) {}
 }
 
+- (void)applicationWillTerminate:(UIApplication *)application {
+    (void)application;
+    @try { OL_LOGI("app", "Terminate"); outlast::Logger::Shutdown(); } catch (...) {}
+}
 @end
 
 int main(int argc, char * argv[]) {
     @autoreleasepool {
-        @try {
-            return UIApplicationMain(argc, argv, nil, NSStringFromClass([OutlastAppDelegate class]));
-        } @catch (NSException* ex) {
-            NSLog(@"OutlastPort fatal NSException: %@", ex);
-            return 1;
-        } @catch (const std::exception& e) {
-            NSLog(@"OutlastPort fatal std::exception: %s", e.what());
-            return 1;
-        } @catch (...) {
-            NSLog(@"OutlastPort fatal unknown exception");
-            return 1;
-        }
+        @try { return UIApplicationMain(argc, argv, nil, NSStringFromClass([OutlastAppDelegate class])); }
+        @catch (NSException* ex) { NSLog(@"Fatal: %@", ex); return 1; }
+        @catch (...) { NSLog(@"Fatal unknown"); return 1; }
     }
 }

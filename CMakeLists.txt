@@ -89,8 +89,8 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.outlastport.wrapper"
         MACOSX_BUNDLE_BUNDLE_NAME "OutlastPort"
-        MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
+        MACOSX_BUNDLE_BUNDLE_VERSION "0.2.0"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "0.2.0"
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.outlastport.wrapper"
         XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
@@ -106,6 +106,7 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
         XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
         XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS "iphoneos"
         XCODE_ATTRIBUTE_SDKROOT "iphoneos"
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     )
 
     target_link_libraries(OutlastPort PRIVATE
@@ -117,9 +118,12 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
         "-framework AVFoundation"
     )
 
-    # Copy launch storyboard as a resource (compiled by Xcode build).
+    # Resources
     set_source_files_properties(ios/LaunchScreen.storyboard PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    target_sources(OutlastPort PRIVATE ios/LaunchScreen.storyboard)
+    target_sources(OutlastPort PRIVATE
+        ios/LaunchScreen.storyboard
+        ios/Assets.xcassets
+    )
 endif()
 
 message(STATUS "OutlastPort: IOS=${IOS} APP=${OUTLAST_BUILD_IOS_APP} INSPECTOR=${OUTLAST_BUILD_INSPECTOR}")

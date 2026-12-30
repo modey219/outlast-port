@@ -39,20 +39,21 @@ static void LogReportSummary(const ScanReport& report) {
     }
 }
 
-int RunInspector(const std::string& documentsRoot, const std::string& gameSubdir) {
+int RunInspector(const std::string& documentsRoot, const InspectorOptions& options) {
     std::string scanRoot = documentsRoot;
-    if (!gameSubdir.empty()) {
+    if (!options.gameSubdir.empty()) {
         // If absolute, use as-is; otherwise join under Documents.
-        if (!gameSubdir.empty() && (gameSubdir[0] == '/' || (gameSubdir.size() > 1 && gameSubdir[1] == ':'))) {
-            scanRoot = gameSubdir;
+        if (options.gameSubdir[0] == '/' || (options.gameSubdir.size() > 1 && options.gameSubdir[1] == ':')) {
+            scanRoot = options.gameSubdir;
         } else {
-            scanRoot = platform::GetDocumentsFilePath(gameSubdir.c_str());
+            scanRoot = platform::GetDocumentsFilePath(options.gameSubdir.c_str());
         }
     }
 
     OL_LOGI("loader", "=== Outlast Port Phase 1 Inspector ===");
     OL_LOGI("loader", "Documents root: %s", documentsRoot.c_str());
     OL_LOGI("loader", "Requested scan root: %s", scanRoot.c_str());
+    OL_LOGI("loader", "Max depth: %d", options.maxDepth);
     OL_LOGI("loader", "Target source: PC (Windows) build preferred; Switch/Android supported for analysis");
 
     // Ensure scan root exists; if not, create a helper folder and report.
@@ -61,7 +62,7 @@ int RunInspector(const std::string& documentsRoot, const std::string& gameSubdir
         platform::EnsureDirectory(scanRoot);
     }
 
-    ScanReport report = ScanGameDirectory(scanRoot, 5);
+    ScanReport report = ScanGameDirectory(scanRoot, options.maxDepth);
     LogReportSummary(report);
 
     const std::string reportPath = platform::GetDocumentsFilePath("outlast_inspector_report.txt");
@@ -80,6 +81,14 @@ int RunInspector(const std::string& documentsRoot, const std::string& gameSubdir
         return 1;
     }
     return 0;
+}
+
+int RunInspector(const std::string& documentsRoot, const std::string& gameSubdir) {
+    InspectorOptions opt;
+    opt.gameSubdir = gameSubdir;
+    opt.maxDepth = 5;
+    opt.scanDocumentsRootFallback = false;
+    return RunInspector(documentsRoot, opt);
 }
 
 } // namespace loader
