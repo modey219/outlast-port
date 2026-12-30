@@ -55,6 +55,10 @@ BinaryReport AnalyzeFile(const std::string& path);
 // Write a human-readable report to the logger and to a standalone text file.
 bool WriteReportToFile(const ScanReport& report, const std::string& outPath);
 
+// High-level entry point: scan Documents/gameSubdir, log results, write report file.
+// Returns 0 on success (files found), 1 if scan root was empty, 2 on report write failure.
+int RunInspector(const std::string& documentsRoot, const std::string& gameSubdir);
+
 // Helpers exposed for tests/other modules.
 const char* FormatName(BinaryFormat fmt);
 
