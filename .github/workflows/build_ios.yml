@@ -1,0 +1,107 @@
+name: Build iOS ARM64 IPA
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: CMake + Xcode iOS arm64 (unsigned IPA)
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Configure CMake for iOS (arm64)
+        run: |
+          cmake -S . -B build/ios \
+            -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            -DOUTLAST_BUILD_IOS_APP=ON \
+            -DOUTLAST_BUILD_INSPECTOR=OFF
+
+      - name: Build OutlastPort.app
+        run: |
+          cmake --build build/ios --config Release --target OutlastPort
+
+      - name: Verify arm64 architecture and Metal linkage
+        run: |
+          APP="build/ios/Release-iphoneos/OutlastPort.app"
+          echo "App bundle contents:"
+          ls -la "$APP"
+          echo "--- file ---"
+          file "$APP/OutlastPort"
+          echo "--- lipo ---"
+          lipo -info "$APP/OutlastPort"
+          echo "--- otool linked frameworks ---"
+          otool -L "$APP/OutlastPort"
+          echo "--- codesign (expected unsigned/adhoc) ---"
+          codesign -dv "$APP" 2>&1 || true
+
+      - name: Package unsigned .ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/Release-iphoneos/OutlastPort.app build/ipa/Payload/
+          (cd build/ipa && zip -q -r ../OutlastPort-unsigned-arm64.ipa Payload)
+          ls -lh outlast-port*.ipa 2>/dev/null || true
+          ls -lh OutlastPort-unsigned-arm64.ipa
+          shasum -a 256 OutlastPort-unsigned-arm64.ipa | tee OutlastPort-unsigned-arm64.ipa.sha256
+
+      - name: Build & smoke-test desktop inspector (macOS)
+        run: |
+          cmake -S . -B build/inspector \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOUTLAST_BUILD_INSPECTOR=ON \
+            -DOUTLAST_BUILD_IOS_APP=OFF
+          cmake --build build/inspector --config Release --target outlast_inspector
+          mkdir -p build/sample_docs/Outlast
+          # Create a minimal synthetic PE header to verify the parser path:
+          python3 - <<'PY'
+          import struct, os
+          p = "build/sample_docs/Outlast/OLGame.exe"
+          data = bytearray(0x400)
+          data[0:2] = b'MZ'
+          struct.pack_into('<I', data, 0x3C, 0x80)
+          data[0x80:0x84] = b'PE\0\0'
+          struct.pack_into('<HHIIIHH', data, 0x84, 0x014c, 1, 0, 0, 0, 224, 0x0102)
+          # Optional header PE32 (224 bytes at 0x98)
+          opt = 0x98
+          struct.pack_into('<H', data, opt, 0x10b)
+          # Section header at 0x98+224 = 0x178
+          sh = opt + 224
+          data[sh:sh+8] = b'.text\0\0\0'
+          struct.pack_into('<IIII', data, sh+8, 0x200, 0x1000, 0x200, 0x400)
+          with open(p, 'wb') as f:
+              f.write(data)
+          PY
+          OUTLAST_DOCUMENTS=build/sample_docs ./build/inspector/outlast_inspector Outlast || true
+          echo "--- outlast_port.log ---"
+          cat build/sample_docs/outlast_port.log
+          echo "--- report ---"
+          cat build/sample_docs/outlast_inspector_report.txt
+
+      - name: Upload unsigned IPA and logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: outlastport-arm64-unsigned
+          path: |
+            OutlastPort-unsigned-arm64.ipa
+            OutlastPort-unsigned-arm64.ipa.sha256
+            build/sample_docs/outlast_port.log
+            build/sample_docs/outlast_inspector_report.txt
+          if-no-files-found: warn

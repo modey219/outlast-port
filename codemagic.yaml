@@ -1,0 +1,65 @@
+workflows:
+  ios-unsigned-arm64:
+    name: OutlastPort iOS ARM64 (Unsigned)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        BUNDLE_ID: com.outlastport.wrapper
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: master
+          include: true
+          source: true
+    scripts:
+      - name: Show tool versions
+        script: |
+          xcodebuild -version
+          cmake --version
+          python3 --version
+
+      - name: Configure CMake (iOS arm64, no codesign)
+        script: |
+          cmake -S . -B build/ios \
+            -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            -DOUTLAST_BUILD_IOS_APP=ON \
+            -DOUTLAST_BUILD_INSPECTOR=OFF
+
+      - name: Build .app
+        script: |
+          cmake --build build/ios --config Release --target OutlastPort -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Verify binary
+        script: |
+          APP="build/ios/Release-iphoneos/OutlastPort.app"
+          ls -la "$APP"
+          file "$APP/OutlastPort"
+          lipo -info "$APP/OutlastPort"
+          otool -L "$APP/OutlastPort" | head -n 40
+
+      - name: Package unsigned IPA
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/Release-iphoneos/OutlastPort.app build/ipa/Payload/
+          (cd build/ipa && zip -q -r ../OutlastPort-unsigned-arm64.ipa Payload)
+          cp build/OutlastPort-unsigned-arm64.ipa OutlastPort-unsigned-arm64.ipa
+          shasum -a 256 OutlastPort-unsigned-arm64.ipa | tee OutlastPort-unsigned-arm64.ipa.sha256
+          ls -lh OutlastPort-unsigned-arm64.ipa
+
+    artifacts:
+      - OutlastPort-unsigned-arm64.ipa
+      - OutlastPort-unsigned-arm64.ipa.sha256
+      - build/ios/Release-iphoneos/OutlastPort.app/**/*
