@@ -721,7 +721,8 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
         UIViewController* vc = [UIViewController new];
         vc.view.backgroundColor = [UIColor blackColor];
-        UILabel* l = [[UILabel alloc] initWithFrame:CGRectInset(vc.view.bounds, 20, 80)];
+        CGRect b = vc.view.bounds;
+        UILabel* l = [[UILabel alloc] initWithFrame:CGRectMake(b.origin.x + 20, b.origin.y + 80, b.size.width - 40, b.size.height - 160)];
         l.numberOfLines = 0; l.textColor = [UIColor whiteColor];
         l.text = [NSString stringWithFormat:@"Launch error:\n%@", ex.reason ?: @"unknown"];
         [vc.view addSubview:l];
