@@ -26,15 +26,28 @@ static std::string SafeDocumentsPath();
 static std::string SafeDocumentsFile(const char* name);
 
 static char g_crashLogPath[1024] = {0};
+static char g_bootLogPath[1024] = {0};
 
-static void CrashAppendAsyncSafe(const char* data, size_t len) {
-    if (!g_crashLogPath[0] || !data || len == 0) return;
-    int fd = ::open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+static void WriteFileAsyncSafe(const char* path, const char* data, size_t len) {
+    if (!path || !path[0] || !data || len == 0) return;
+    int fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
         ssize_t ignored = ::write(fd, data, len);
         (void)ignored;
         ::close(fd);
     }
+}
+
+static void CrashAppendAsyncSafe(const char* data, size_t len) {
+    WriteFileAsyncSafe(g_crashLogPath, data, len);
+}
+
+// Synchronous breadcrumbs so we can see exactly how far launch gets before a kill.
+static void BootTrace(const char* stage) {
+    if (!g_bootLogPath[0] || !stage) return;
+    char line[256];
+    int n = std::snprintf(line, sizeof(line), "%s\n", stage);
+    if (n > 0) WriteFileAsyncSafe(g_bootLogPath, line, static_cast<size_t>(n));
 }
 
 static void CrashExceptionHandler(NSException* ex) {
@@ -43,13 +56,28 @@ static void CrashExceptionHandler(NSException* ex) {
                           ex.name ?: @"unknown", ex.reason ?: @"unknown",
                           [ex.callStackSymbols componentsJoinedByString:@"\n"] ?: @""];
         CrashAppendAsyncSafe(line.UTF8String, strlen(line.UTF8String));
+        BootTrace("CRASH: NSException");
     }
 }
 
 static void CrashSignalHandler(int sig) {
-    char buf[128];
-    int n = std::snprintf(buf, sizeof(buf), "\nSIG %d (%s)\n", sig, strsignal(sig));
-    CrashAppendAsyncSafe(buf, (size_t)n);
+    // Avoid non-async-signal-safe calls (strsignal / NSString) inside a signal handler.
+    const char* prefix = "\nCRASH SIGNAL: ";
+    CrashAppendAsyncSafe(prefix, std::strlen(prefix));
+    char num[16];
+    int n = 0;
+    unsigned int v = static_cast<unsigned int>(sig);
+    if (v == 0) {
+        num[n++] = '0';
+    } else {
+        char tmp[16];
+        int t = 0;
+        while (v > 0) { tmp[t++] = static_cast<char>('0' + (v % 10)); v /= 10; }
+        while (t > 0) num[n++] = tmp[--t];
+    }
+    num[n++] = '\n';
+    CrashAppendAsyncSafe(num, static_cast<size_t>(n));
+    BootTrace("CRASH: signal");
     void* frames[64];
     int count = ::backtrace(frames, 64);
     int fd = ::open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -63,8 +91,11 @@ static void CrashSignalHandler(int sig) {
 static void InstallCrashHandlers() {
     std::string p = SafeDocumentsFile("outlast_crash.log");
     std::snprintf(g_crashLogPath, sizeof(g_crashLogPath), "%s", p.c_str());
+    std::string b = SafeDocumentsFile("outlast_boot.log");
+    std::snprintf(g_bootLogPath, sizeof(g_bootLogPath), "%s", b.c_str());
     const char* hdr = "\n==== OutlastPort crash report ====\n";
     CrashAppendAsyncSafe(hdr, std::strlen(hdr));
+    BootTrace("main: handlers installed");
     NSSetUncaughtExceptionHandler(&CrashExceptionHandler);
     signal(SIGABRT, &CrashSignalHandler);
     signal(SIGSEGV, &CrashSignalHandler);
@@ -150,23 +181,31 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    BootTrace("viewDidLoad: enter");
     @try {
         self.settings = [OutlastSettings load];
+        BootTrace("viewDidLoad: settings loaded");
         self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.05 alpha:1.0];
         [self buildUI];
+        BootTrace("viewDidLoad: buildUI done");
         [self applySettingsToUI];
         [self showTab:0];
         [self appendLog:@"Outlast Port inspector (Phase 1). Scans PC Outlast files; does not run the game yet."];
         [self appendLog:[NSString stringWithFormat:@"Documents: %s", SafeDocumentsPath().c_str()]];
         [self updatePathsLabel];
         OL_LOGI("app", "UI loaded. docs=%s", SafeDocumentsPath().c_str());
+        BootTrace("viewDidLoad: done");
     } @catch (NSException* ex) {
         OL_LOGE("app", "viewDidLoad exception: %s", ex.reason.UTF8String ? ex.reason.UTF8String : "unknown");
+        BootTrace("viewDidLoad: NSException");
+    } @catch (...) {
+        BootTrace("viewDidLoad: C++ exception");
     }
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    BootTrace("viewDidAppear: enter");
     if (self.didAutoScan) return;
     self.didAutoScan = YES;
     if (self.settings.autoScanOnLaunch) {
@@ -869,20 +908,26 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     (void)application; (void)launchOptions;
     @try {
         std::string docs = SafeDocumentsPath();
+        BootTrace("didFinishLaunching: enter");
         try { outlast::platform::EnsureDirectory(docs); } catch (...) {}
         try { outlast::Logger::Init(SafeDocumentsFile("outlast_port.log").c_str()); } catch (...) {}
         OL_LOGI("app", "Outlast iOS wrapper (Phase 1 UI) launching. docs=%s", docs.c_str());
+        BootTrace("didFinishLaunching: logger ready");
 
         self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+        BootTrace("didFinishLaunching: window created");
         OutlastViewController* vc = [OutlastViewController new];
+        BootTrace("didFinishLaunching: VC created");
         UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:vc];
         nav.navigationBarHidden = YES;
         self.window.rootViewController = nav;
         self.window.backgroundColor = [UIColor blackColor];
         [self.window makeKeyAndVisible];
+        BootTrace("didFinishLaunching: visible");
         return YES;
     } @catch (NSException* ex) {
         NSLog(@"Launch exception: %@", ex);
+        BootTrace("didFinishLaunching: NSException");
         self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
         UIViewController* vc = [UIViewController new];
         vc.view.backgroundColor = [UIColor blackColor];
@@ -892,6 +937,9 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         l.text = [NSString stringWithFormat:@"Launch error:\n%@", ex.reason ?: @"unknown"];
         [vc.view addSubview:l];
         self.window.rootViewController = vc; [self.window makeKeyAndVisible];
+        return YES;
+    } @catch (...) {
+        BootTrace("didFinishLaunching: C++ exception");
         return YES;
     }
 }
