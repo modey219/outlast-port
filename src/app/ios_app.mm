@@ -496,7 +496,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.benchmarkView.translatesAutoresizingMaskIntoConstraints = NO;
     self.benchmarkView.layer.cornerRadius = 10;
     self.benchmarkView.clipsToBounds = YES;
-    __weak typeof(self) weakSelf = self;
+    __weak OutlastViewController* weakSelf = self;
     self.benchmarkView.onStats = ^(NSString* summary) {
         weakSelf.perfStatsLabel.text = [NSString stringWithFormat:@"Target: 1280x720 @ 30 fps\n%@", summary];
     };

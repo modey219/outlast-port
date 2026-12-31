@@ -18,6 +18,6 @@
 - (void)handleMemoryWarning;
 
 // Called roughly twice per second with a human-readable stats summary.
-@property (nonatomic, copy, nullable) void (^onStats)(NSString* summary);
+@property (nonatomic, copy, nullable) void (^onStats)(NSString* _Nonnull summary);
 
 @end

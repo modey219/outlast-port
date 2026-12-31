@@ -377,7 +377,7 @@ fragment float4 benchFrag(VOut in [[stage_in]], constant Uniforms& u [[buffer(1)
     @autoreleasepool {
         [self applyDrawableSizeIfNeeded];
         CAMetalLayer* layer = (CAMetalLayer*)self.layer;
-        id<MTLDrawable> drawable = [layer nextDrawable];
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
         if (!drawable) return;
 
         const auto& met = _pacer.Metrics();
@@ -415,7 +415,7 @@ fragment float4 benchFrag(VOut in [[stage_in]], constant Uniforms& u [[buffer(1)
         rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.03, 0.03, 1.0);
         rpd.depthAttachment.texture = _depthTexture;
         rpd.depthAttachment.loadAction = MTLLoadActionClear;
-        rpd.depthAttachment.storeAction = MTLStoreActionDontStore;
+        rpd.depthAttachment.storeAction = MTLStoreActionDontCare;
         rpd.depthAttachment.clearDepth = 1.0;
 
         id<MTLCommandBuffer> cb = [_queue commandBuffer];
