@@ -13,6 +13,7 @@ option(OUTLAST_BUILD_INSPECTOR "Build the desktop/CI inspector CLI" ON)
 # Shared core/loader/platform-agnostic sources
 set(OUTLAST_CORE_SOURCES
     src/core/logger.cpp
+    src/graphics/metal_shim/performance.cpp
 )
 
 set(OUTLAST_LOADER_SOURCES
@@ -41,6 +42,7 @@ if(APPLE)
     )
     set(OUTLAST_GRAPHICS_SOURCES
         src/graphics/metal_shim/metal_shim.mm
+        src/graphics/metal_shim/metal_benchmark.mm
     )
 else()
     # Minimal stubs for non-Apple desktop builds (inspector-only).

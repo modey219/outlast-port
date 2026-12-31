@@ -8,6 +8,7 @@
 #include "platform/audio.h"
 #include "platform/input.h"
 #include "graphics/metal_shim/metal_shim.h"
+#include "graphics/metal_shim/metal_benchmark.h"
 
 #include <string>
 #include <exception>
@@ -20,6 +21,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <execinfo.h>
+
+static std::string SafeDocumentsPath();
+static std::string SafeDocumentsFile(const char* name);
 
 static char g_crashLogPath[1024] = {0};
 
@@ -120,6 +124,12 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 @property (nonatomic, strong) UIView* scanView;
 @property (nonatomic, strong) UIView* settingsView;
 @property (nonatomic, strong) UIView* aboutView;
+@property (nonatomic, strong) UIView* perfView;
+@property (nonatomic, strong) MetalBenchmarkView* benchmarkView;
+@property (nonatomic, strong) UILabel* perfStatsLabel;
+@property (nonatomic, strong) UIButton* perfStartButton;
+@property (nonatomic, strong) UISwitch* perfHighSwitch;
+@property (nonatomic, assign) BOOL benchmarkRunning;
 @property (nonatomic, strong) UITextView* logView;
 @property (nonatomic, strong) UILabel* statusBadge;
 @property (nonatomic, strong) UIButton* scanButton;
@@ -193,13 +203,14 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.statusBadge.clipsToBounds = YES;
     self.statusBadge.textAlignment = NSTextAlignmentCenter;
 
-    self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Scan", @"Settings", @"About"]];
+    self.tabs = [[UISegmentedControl alloc] initWithItems:@[@"Scan", @"Settings", @"Perf", @"About"]];
     self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
     self.tabs.selectedSegmentIndex = 0;
     [self.tabs addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
 
     self.scanView = [self buildScanView];
     self.settingsView = [self buildSettingsView];
+    self.perfView = [self buildPerfView];
     self.aboutView = [self buildAboutView];
 
     [self.view addSubview:title];
@@ -208,6 +219,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     [self.view addSubview:self.tabs];
     [self.view addSubview:self.scanView];
     [self.view addSubview:self.settingsView];
+    [self.view addSubview:self.perfView];
     [self.view addSubview:self.aboutView];
 
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
@@ -238,6 +250,11 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         [self.settingsView.leadingAnchor constraintEqualToAnchor:self.scanView.leadingAnchor],
         [self.settingsView.trailingAnchor constraintEqualToAnchor:self.scanView.trailingAnchor],
         [self.settingsView.bottomAnchor constraintEqualToAnchor:self.scanView.bottomAnchor],
+
+        [self.perfView.topAnchor constraintEqualToAnchor:self.scanView.topAnchor],
+        [self.perfView.leadingAnchor constraintEqualToAnchor:self.scanView.leadingAnchor],
+        [self.perfView.trailingAnchor constraintEqualToAnchor:self.scanView.trailingAnchor],
+        [self.perfView.bottomAnchor constraintEqualToAnchor:self.scanView.bottomAnchor],
 
         [self.aboutView.topAnchor constraintEqualToAnchor:self.scanView.topAnchor],
         [self.aboutView.leadingAnchor constraintEqualToAnchor:self.scanView.leadingAnchor],
@@ -448,6 +465,92 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     return v;
 }
 
+- (UIView*)buildPerfView {
+    UIView* v = [UIView new];
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.perfStartButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.perfStartButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.perfStartButton setTitle:@"Start 720p30 Test" forState:UIControlStateNormal];
+    [self.perfStartButton setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    self.perfStartButton.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    self.perfStartButton.backgroundColor = [UIColor colorWithRed:0.62 green:0.95 blue:0.66 alpha:1.0];
+    self.perfStartButton.layer.cornerRadius = 10;
+    [self.perfStartButton addTarget:self action:@selector(toggleBenchmarkTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UISwitch* highSwitch = [UISwitch new];
+    self.perfHighSwitch = highSwitch;
+    [highSwitch addTarget:self action:@selector(highQualityChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel* highLabel = [self label:@"Allow >720p (up to 1080p) when fast" size:12 color:[UIColor colorWithWhite:0.75 alpha:1.0]];
+    UIStackView* highRow = [[UIStackView alloc] initWithArrangedSubviews:@[highLabel, highSwitch]];
+    highRow.axis = UILayoutConstraintAxisHorizontal;
+    highRow.alignment = UIStackViewAlignmentCenter;
+    highRow.spacing = 8;
+    highRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.perfStatsLabel = [self label:@"Target: 1280x720 @ 30 fps\nTap Start to measure on this device." size:12 color:[UIColor colorWithWhite:0.85 alpha:1.0]];
+    self.perfStatsLabel.numberOfLines = 0;
+    self.perfStatsLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.benchmarkView = [[MetalBenchmarkView alloc] initWithFrame:CGRectZero];
+    self.benchmarkView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.benchmarkView.layer.cornerRadius = 10;
+    self.benchmarkView.clipsToBounds = YES;
+    __weak typeof(self) weakSelf = self;
+    self.benchmarkView.onStats = ^(NSString* summary) {
+        weakSelf.perfStatsLabel.text = [NSString stringWithFormat:@"Target: 1280x720 @ 30 fps\n%@", summary];
+    };
+
+    [v addSubview:self.perfStartButton];
+    [v addSubview:highRow];
+    [v addSubview:self.perfStatsLabel];
+    [v addSubview:self.benchmarkView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.perfStartButton.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [self.perfStartButton.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [self.perfStartButton.heightAnchor constraintEqualToConstant:44],
+        [self.perfStartButton.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.48],
+
+        [highRow.topAnchor constraintEqualToAnchor:v.topAnchor constant:4],
+        [highRow.leadingAnchor constraintEqualToAnchor:self.perfStartButton.trailingAnchor constant:10],
+        [highRow.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [highRow.heightAnchor constraintEqualToConstant:44],
+
+        [self.perfStatsLabel.topAnchor constraintEqualToAnchor:self.perfStartButton.bottomAnchor constant:8],
+        [self.perfStatsLabel.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:2],
+        [self.perfStatsLabel.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-2],
+
+        [self.benchmarkView.topAnchor constraintEqualToAnchor:self.perfStatsLabel.bottomAnchor constant:8],
+        [self.benchmarkView.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [self.benchmarkView.trailingAnchor constraintEqualToAnchor:v.trailingAnchor],
+        [self.benchmarkView.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+        [self.benchmarkView.heightAnchor constraintGreaterThanOrEqualToConstant:180],
+    ]];
+    return v;
+}
+
+- (void)toggleBenchmarkTapped {
+    self.benchmarkRunning = !self.benchmarkRunning;
+    if (self.benchmarkRunning) {
+        try { outlast::graphics::MetalShim::Instance().Initialize(); } catch (...) {}
+        [self.perfStartButton setTitle:@"Stop Test" forState:UIControlStateNormal];
+        [self.perfStartButton setBackgroundColor:[UIColor colorWithRed:1.0 green:0.65 blue:0.60 alpha:1.0]];
+        [self.benchmarkView startBenchmark];
+        [self appendLog:@"720p30 benchmark started."];
+    } else {
+        [self.perfStartButton setTitle:@"Start 720p30 Test" forState:UIControlStateNormal];
+        [self.perfStartButton setBackgroundColor:[UIColor colorWithRed:0.62 green:0.95 blue:0.66 alpha:1.0]];
+        [self.benchmarkView stopBenchmark];
+        [self appendLog:@"720p30 benchmark stopped."];
+    }
+}
+
+- (void)highQualityChanged:(UISwitch*)sw {
+    [self.benchmarkView setHighQualityMode:sw.on];
+    [self appendLog:sw.on ? @"High quality mode: up to 1080p when fast." : @"Balanced mode: 720p @ 30 fps."];
+}
+
 - (UIView*)buildAboutView {
     UIView* v = [UIView new];
     v.translatesAutoresizingMaskIntoConstraints = NO;
@@ -569,7 +672,14 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 - (void)showTab:(NSInteger)idx {
     self.scanView.hidden = idx != 0;
     self.settingsView.hidden = idx != 1;
-    self.aboutView.hidden = idx != 2;
+    self.perfView.hidden = idx != 2;
+    self.aboutView.hidden = idx != 3;
+    if (idx != 2 && self.benchmarkRunning) [self toggleBenchmarkTapped];
+}
+
+- (void)handleMemoryWarning {
+    [self.benchmarkView handleMemoryWarning];
+    [self appendLog:@"Memory warning: lowered render scale."];
 }
 
 - (void)depthChanged:(UISlider*)slider {
@@ -793,6 +903,13 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         OL_LOGE("app", "MEMORY WARNING tracked=%llu peak=%llu failures=%u",
                 (unsigned long long)(s.textureBytesUsed+s.meshBytesUsed+s.renderTargetBytesUsed+s.miscBytesUsed),
                 (unsigned long long)s.peakBytesUsed, s.allocationFailures);
+    } @catch (...) {}
+    @try {
+        UINavigationController* nav = (UINavigationController*)self.window.rootViewController;
+        id top = nav.topViewController;
+        if ([top respondsToSelector:@selector(handleMemoryWarning)]) {
+            [top performSelector:@selector(handleMemoryWarning)];
+        }
     } @catch (...) {}
 }
 
