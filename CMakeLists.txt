@@ -112,6 +112,7 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
     target_link_libraries(OutlastPort PRIVATE
         "-framework Foundation"
         "-framework UIKit"
+        "-framework CoreGraphics"
         "-framework Metal"
         "-framework QuartzCore"
         "-framework GameController"
