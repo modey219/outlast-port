@@ -983,12 +983,14 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 @end
 
 static void RecordFatalException(const char* tag, NSException* ex) {
-    NSString* details = [NSString stringWithFormat:@"%@: %@ | %@\n%@\n",
-                         tag ?: @"EXCEPTION",
+    const char* safeTag = tag ? tag : "EXCEPTION";
+    NSString* details = [NSString stringWithFormat:@"%s: %@ | %@\n%@\n",
+                         safeTag,
                          ex.name ?: @"unknown",
                          ex.reason ?: @"unknown",
                          [ex.callStackSymbols componentsJoinedByString:@"\n"] ?: @""];
-    CrashAppendAsyncSafe(details.UTF8String, strlen(details.UTF8String));
+    const char* utf8 = [details UTF8String];
+    if (utf8) CrashAppendAsyncSafe(utf8, strlen(utf8));
     BootTrace("FATAL: exception recorded");
     NSLog(@"%@", details);
 }
