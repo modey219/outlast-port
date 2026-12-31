@@ -904,6 +904,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 @end
 
 @implementation OutlastAppDelegate
++ (void)load { BootTrace("OutlastAppDelegate: +load"); }
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
     @try {
@@ -981,11 +982,34 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 }
 @end
 
+static void RecordFatalException(const char* tag, NSException* ex) {
+    NSString* details = [NSString stringWithFormat:@"%@: %@ | %@\n%@\n",
+                         tag ?: @"EXCEPTION",
+                         ex.name ?: @"unknown",
+                         ex.reason ?: @"unknown",
+                         [ex.callStackSymbols componentsJoinedByString:@"\n"] ?: @""];
+    CrashAppendAsyncSafe(details.UTF8String, strlen(details.UTF8String));
+    BootTrace("FATAL: exception recorded");
+    NSLog(@"%@", details);
+}
+
 int main(int argc, char * argv[]) {
     @autoreleasepool {
         InstallCrashHandlers();
-        @try { return UIApplicationMain(argc, argv, nil, NSStringFromClass([OutlastAppDelegate class])); }
-        @catch (NSException* ex) { NSLog(@"Fatal: %@", ex); return 1; }
-        @catch (...) { NSLog(@"Fatal unknown"); return 1; }
+        BootTrace("main: before UIApplicationMain");
+        @try {
+            int rc = UIApplicationMain(argc, argv, nil, NSStringFromClass([OutlastAppDelegate class]));
+            BootTrace("main: UIApplicationMain returned");
+            return rc;
+        }
+        @catch (NSException* ex) {
+            RecordFatalException("MAIN NSException", ex);
+            return 1;
+        }
+        @catch (...) {
+            CrashAppendAsyncSafe("MAIN C++ exception\n", strlen("MAIN C++ exception\n"));
+            BootTrace("FATAL: C++ exception");
+            return 1;
+        }
     }
 }

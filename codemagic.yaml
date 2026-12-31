@@ -136,3 +136,49 @@ workflows:
           ls -lh OutlastPort-diag-minimal.ipa
     artifacts:
       - OutlastPort-diag-minimal.ipa
+
+  ios-livecontainer:
+    name: OutlastPort for LiveContainer (Xcode 16.2, ad-hoc signed)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: "16.2"
+    triggering:
+      events: []
+    scripts:
+      - name: Configure CMake (iOS arm64, LiveContainer-friendly)
+        script: |
+          cmake -S . -B build/lc \
+            -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            -DOUTLAST_BUILD_IOS_APP=ON \
+            -DOUTLAST_BUILD_INSPECTOR=OFF
+      - name: Build and ad-hoc sign .app
+        script: |
+          set -euo pipefail
+          cmake --build build/lc --config Release --target OutlastPort -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          APP=$(find build/lc -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          echo "App: $APP"
+          lipo -info "$APP/OutlastPort"
+          otool -L "$APP/OutlastPort" | head -n 40
+          /usr/bin/codesign --force --deep --sign - --generate-entitlement-der "$APP"
+          /usr/bin/codesign --verify --deep --strict "$APP"
+      - name: Package IPA for LiveContainer
+        script: |
+          set -euo pipefail
+          APP=$(find build/lc -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          rm -rf build/ipa-lc
+          mkdir -p build/ipa-lc/Payload
+          cp -R "$APP" build/ipa-lc/Payload/
+          (cd build/ipa-lc && zip -qry ../OutlastPort-livecontainer.ipa Payload)
+          cp build/OutlastPort-livecontainer.ipa OutlastPort-livecontainer.ipa
+          ls -lh OutlastPort-livecontainer.ipa
+          unzip -l OutlastPort-livecontainer.ipa | head -n 25
+    artifacts:
+      - OutlastPort-livecontainer.ipa
