@@ -120,6 +120,7 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
 
     # Resources
     set_source_files_properties(ios/LaunchScreen.storyboard PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_source_files_properties(ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(OutlastPort PRIVATE
         ios/LaunchScreen.storyboard
         ios/Assets.xcassets

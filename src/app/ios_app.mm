@@ -13,6 +13,60 @@
 #include <exception>
 #include <sstream>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <execinfo.h>
+
+static char g_crashLogPath[1024] = {0};
+
+static void CrashAppendAsyncSafe(const char* data, size_t len) {
+    if (!g_crashLogPath[0] || !data || len == 0) return;
+    int fd = ::open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        ssize_t ignored = ::write(fd, data, len);
+        (void)ignored;
+        ::close(fd);
+    }
+}
+
+static void CrashExceptionHandler(NSException* ex) {
+    @autoreleasepool {
+        NSString* line = [NSString stringWithFormat:@"NSException: %@ | %@\n%@\n",
+                          ex.name ?: @"unknown", ex.reason ?: @"unknown",
+                          [ex.callStackSymbols componentsJoinedByString:@"\n"] ?: @""];
+        CrashAppendAsyncSafe(line.UTF8String, strlen(line.UTF8String));
+    }
+}
+
+static void CrashSignalHandler(int sig) {
+    char buf[128];
+    int n = std::snprintf(buf, sizeof(buf), "\nSIG %d (%s)\n", sig, strsignal(sig));
+    CrashAppendAsyncSafe(buf, (size_t)n);
+    void* frames[64];
+    int count = ::backtrace(frames, 64);
+    int fd = ::open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        ::backtrace_symbols_fd(frames, count, fd);
+        ::close(fd);
+    }
+    _exit(1);
+}
+
+static void InstallCrashHandlers() {
+    std::string p = SafeDocumentsFile("outlast_crash.log");
+    std::snprintf(g_crashLogPath, sizeof(g_crashLogPath), "%s", p.c_str());
+    const char* hdr = "\n==== OutlastPort crash report ====\n";
+    CrashAppendAsyncSafe(hdr, std::strlen(hdr));
+    NSSetUncaughtExceptionHandler(&CrashExceptionHandler);
+    signal(SIGABRT, &CrashSignalHandler);
+    signal(SIGSEGV, &CrashSignalHandler);
+    signal(SIGBUS, &CrashSignalHandler);
+    signal(SIGFPE, &CrashSignalHandler);
+}
 
 static std::string SafeDocumentsPath() {
     try { return outlast::platform::GetDocumentsPath(); } catch (...) { return std::string("/var/mobile/Documents"); }
@@ -45,7 +99,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     if (depth > 12) depth = 12;
     s.maxDepth = depth;
     s.scanRootFallback = [d objectForKey:@"scanRootFallback"] ? [d boolForKey:@"scanRootFallback"] : YES;
-    s.autoScanOnLaunch = [d objectForKey:@"autoScanOnLaunch"] ? [d boolForKey:@"autoScanOnLaunch"] : YES;
+    s.autoScanOnLaunch = [d objectForKey:@"autoScanOnLaunch"] ? [d boolForKey:@"autoScanOnLaunch"] : NO;
     s.verboseLogging = [d objectForKey:@"verboseLogging"] ? [d boolForKey:@"verboseLogging"] : YES;
     return s;
 }
@@ -92,7 +146,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         [self buildUI];
         [self applySettingsToUI];
         [self showTab:0];
-        [self appendLog:@"جاهز. هذه نسخة Phase 1 (فحص ملفات PC فقط، بدون تشغيل اللعبة)."]; 
+        [self appendLog:@"Outlast Port inspector (Phase 1). Scans PC Outlast files; does not run the game yet."];
         [self appendLog:[NSString stringWithFormat:@"Documents: %s", SafeDocumentsPath().c_str()]];
         [self updatePathsLabel];
         OL_LOGI("app", "UI loaded. docs=%s", SafeDocumentsPath().c_str());
@@ -110,7 +164,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
             [self runScanTapped];
         });
     } else {
-        [self appendLog:@"الفحص التلقائي معطّل من الإعدادات. اضغط 'Run Scan'."];
+        [self appendLog:@"Ready. Place PC Outlast files in Documents/Outlast, then tap Run Scan."];
     }
 }
 
@@ -124,7 +178,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 
     UILabel* subtitle = [UILabel new];
     subtitle.translatesAutoresizingMaskIntoConstraints = NO;
-    subtitle.text = @"PC Inspector • iPadOS ARM64 • Metal shim";
+    subtitle.text = @"PC Inspector | iPadOS ARM64 | Metal shim";
     subtitle.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
     subtitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     subtitle.textAlignment = NSTextAlignmentCenter;
@@ -300,7 +354,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-8],
     ]];
 
-    UILabel* hint = [self label:@"إعدادات الفحص. التطبيق يفحص ملفات Outlast (نسخة PC) ويكتب تقرير imports/حزم UE3. لا ينسخ اللعبة ولا يشغّلها." size:13 color:[UIColor colorWithWhite:0.82 alpha:1.0]];
+    UILabel* hint = [self label:@"Place PC Outlast files in Documents/Outlast (or Documents root). Inspector reads PE imports and UE3 asset sizes." size:13 color:[UIColor colorWithWhite:0.82 alpha:1.0]];
     hint.numberOfLines = 0;
     [stack addArrangedSubview:hint];
 
@@ -318,7 +372,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.folderField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.folderField.delegate = self;
     self.folderField.returnKeyType = UIReturnKeyDone;
-    UILabel* folderSub = [self label:@"مثال: Outlast  (سيُفحص Documents/Outlast). اتركه فارغاً لفحص Documents مباشرة." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
+    UILabel* folderSub = [self label:@"Default: Outlast (Documents/Outlast). Leave empty to scan Documents root." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
     folderSub.numberOfLines = 0;
     UIStackView* folderStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.folderField, folderSub]];
     folderStack.axis = UILayoutConstraintAxisVertical; folderStack.spacing = 8;
@@ -341,7 +395,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.depthSlider.maximumValue = 12;
     self.depthSlider.continuous = YES;
     [self.depthSlider addTarget:self action:@selector(depthChanged:) forControlEvents:UIControlEventValueChanged];
-    UILabel* depthSub = [self label:@"أعلى = يفحص مجلدات أعمق (أبطأ قليلاً). 5 مناسب لبنية Outlast." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
+    UILabel* depthSub = [self label:@"How deep to walk folders (higher = slower). 5 is enough for Outlast." size:12 color:[UIColor colorWithWhite:0.68 alpha:1.0]];
     depthSub.numberOfLines = 0;
     UIStackView* depthStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.depthLabel, self.depthSlider, depthSub]];
     depthStack.axis = UILayoutConstraintAxisVertical; depthStack.spacing = 8; depthStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -406,30 +460,31 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     tv.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     tv.layer.cornerRadius = 10;
     tv.text =
-    @"Outlast Port (Native Wrapper) — Phase 1\n"
+    @"Outlast Port (Inspector / Wrapper) - Phase 1\n"
      "Version: 0.2.0\n"
-     "Target: iPadOS ARM64 (A13 / iPad 9) • Metal\n\n"
-     "ما الذي يفعله هذا الإصدار:\n"
-     "- يفحص ملفات Outlast (نسخة PC/Windows) داخل Documents\n"
-     "- يقرأ ترويسات PE (OLGame.exe) ويستخرج DLL imports\n"
-     "- يصنّف حزم UE3 (UPK/PAK/TFC) وملفات أخرى\n"
-     "- يكتب outlast_port.log + outlast_inspector_report.txt\n\n"
-     "ما الذي لا يفعله بعد:\n"
-     "- لا يشغّل OLGame.exe (x86/x64 Win32/DirectX) مباشرة على ARM64\n"
-     "- لا توجد ترجمة x86→ARM ولا Wine\n\n"
-     "الخطة (المراحل القادمة):\n"
-     "1) قراءة تقرير imports الحقيقي من جهازك\n"
-     "2) بناء Loader/Runtime UE3 ARM64 للأصول (CookedPCConsole)\n"
-     "3) شيمات D3D9→Metal + XInput→GCController + XAudio→AVAudio\n"
-     "4) مدير ذاكرة صارم (<1.81GB) وخفض mipmaps\n\n"
-     "القيود:\n"
-     "- iPad 9 RAM 3GB، سقف عملي ~1.81GB\n"
-     "- يجب وضع ملفات اللعبة يدوياً (لا يتم تضمين أصول اللعبة)\n\n"
-     "الاستخدام:\n"
+     "Target: iPadOS ARM64 (A13 / iPad 9), Metal shim\n\n"
+     "What this app does now:\n"
+     "- Scans PC Outlast files you place in Documents\n"
+     "- Reads PE headers / DLL imports (OLGame.exe)\n"
+     "- Lists UE3 assets (UPK/PAK/TFC) and sizes\n"
+     "- Writes outlast_port.log + outlast_inspector_report.txt\n\n"
+     "Important:\n"
+     "- This build does NOT run Outlast. OLGame.exe is x86/x64 Win32/DirectX\n"
+     "  and cannot execute natively on ARM64 iPad.\n"
+     "- iOS does not allow x86->ARM JIT for sideloaded apps.\n\n"
+     "Planned native path (needs source/reimplementation):\n"
+     "1) Map DLL imports to iOS shims\n"
+     "2) Native ARM64 UE3 asset loader/runtime (CookedPCConsole)\n"
+     "3) D3D9->Metal, XInput->GCController, XAudio->AVAudio\n"
+     "4) Strict memory budget (<1.81GB) with texture streaming\n\n"
+     "Device limits:\n"
+     "- iPad 9: 3GB RAM, ~1.81GB usable per app\n"
+     "- Only lightweight inspection + shim scaffolding fits today\n\n"
+     "Where to put files:\n"
      "Files > On My iPad > OutlastPort > Outlast/\n"
      "  Binaries/Win64/OLGame.exe + DLLs\n"
      "  OLGame/CookedPCConsole/*.upk *.tfc\n"
-     "ثم Run Scan وأرسل ملفي اللوق/التقرير.";
+     "Tap Run Scan after copying files.";
     [v addSubview:tv];
     [NSLayoutConstraint activateConstraints:@[
         [tv.topAnchor constraintEqualToAnchor:v.topAnchor],
@@ -532,7 +587,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     [self pullSettingsFromUI];
     [self.settings save];
     [self updatePathsLabel];
-    [self appendLog:@"تم حفظ الإعدادات."];
+    [self appendLog:@"Settings saved."];
     [self setBadge:@"SAVED" color:[UIColor colorWithRed:0.75 green:0.9 blue:1.0 alpha:1.0]];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!self.isScanning) [self setBadge:@"IDLE" color:[UIColor colorWithRed:0.7 green:0.9 blue:0.7 alpha:1.0]];
@@ -548,13 +603,13 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.settings.verboseLogging = YES;
     [self.settings save];
     [self applySettingsToUI];
-    [self appendLog:@"تمت إعادة الإعدادات الافتراضية."];
+    [self appendLog:@"Settings reset to defaults."];
 }
 
 - (void)copyPathsTapped {
     [self updatePathsLabel];
     UIPasteboard.generalPasteboard.string = self.pathsLabel.text ?: @"";
-    [self appendLog:@"تم نسخ المسارات."];
+    [self appendLog:@"Paths copied to clipboard."];
 }
 
 - (void)clearLogTapped {
@@ -583,7 +638,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 
 - (void)runScanTapped {
     if (self.isScanning) {
-        [self appendLog:@"الفحص جارٍ بالفعل..."];
+        [self appendLog:@"A scan is already running..."];
         return;
     }
     [self.folderField resignFirstResponder];
@@ -595,7 +650,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     self.scanButton.enabled = NO;
     self.scanButton.alpha = 0.5;
     [self setBadge:@"SCANNING" color:[UIColor colorWithRed:1.0 green:0.9 blue:0.55 alpha:1.0]];
-    [self appendLog:@"=== بدء الفحص ==="];
+    [self appendLog:@"=== Starting scan ==="];
     [self appendLog:[NSString stringWithFormat:@"Folder: %@ | depth=%ld | fallback=%@",
                      self.settings.gameFolder, (long)self.settings.maxDepth, self.settings.scanRootFallback ? @"YES" : @"NO"]];
 
@@ -645,7 +700,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         }
 
         if (rc != 0 && cfg.scanRootFallback && !opt.gameSubdir.empty()) {
-            [self appendLog:@"لم تُوجد ملفات في مجلد اللعبة. جاري فحص جذر Documents..."];
+            [self appendLog:@"Primary folder empty. Falling back to Documents root scan..."];
             outlast::loader::InspectorOptions rootOpt = opt;
             rootOpt.gameSubdir = "";
             try { rc = outlast::loader::RunInspector(docs, rootOpt); } catch (...) { OL_LOGE("app", "Root fallback scan failed"); }
@@ -655,12 +710,12 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         [self initSubsystemsIfNeeded];
 
         NSString* result = (rc == 0)
-            ? @"تم العثور على ملفات وكتابة التقرير."
-            : @"لم يتم العثور على ملفات لعبة واضحة. تأكد من نسخ ملفات Outlast PC ثم أعد الفحص.";
+            ? @"Scan complete. See the report and log in Documents."
+            : @"No game files found. Put PC Outlast files in Documents/Outlast and scan again.";
         [self appendLog:result];
         [self appendLog:[NSString stringWithFormat:@"Log: %s", logPath.c_str()]];
         [self appendLog:[NSString stringWithFormat:@"Report: %s", reportPath.c_str()]];
-        [self appendLog:@"أرسل هذين الملفين للمطور للمتابعة في Phase 2."];
+        [self appendLog:@"Send outlast_port.log and outlast_inspector_report.txt to continue Phase 2."];
 
         dispatch_async(dispatch_get_main_queue(), ^{
             self.isScanning = NO;
@@ -749,6 +804,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
 
 int main(int argc, char * argv[]) {
     @autoreleasepool {
+        InstallCrashHandlers();
         @try { return UIApplicationMain(argc, argv, nil, NSStringFromClass([OutlastAppDelegate class])); }
         @catch (NSException* ex) { NSLog(@"Fatal: %@", ex); return 1; }
         @catch (...) { NSLog(@"Fatal unknown"); return 1; }
