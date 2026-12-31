@@ -50,8 +50,10 @@ jobs:
           lipo -info "$APP/OutlastPort"
           echo "--- otool linked frameworks ---"
           otool -L "$APP/OutlastPort"
-          echo "--- codesign (expected unsigned/adhoc) ---"
-          codesign -dv "$APP" 2>&1 || true
+          echo "--- ad-hoc codesign ---"
+          codesign --force --deep --sign - --generate-entitlement-der "$APP"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv "$APP" 2>&1
 
       - name: Package unsigned .ipa
         run: |

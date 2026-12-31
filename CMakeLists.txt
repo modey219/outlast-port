@@ -9,6 +9,7 @@ set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
 option(OUTLAST_BUILD_IOS_APP "Build the iOS .app bundle" ON)
 option(OUTLAST_BUILD_INSPECTOR "Build the desktop/CI inspector CLI" ON)
+option(OUTLAST_MINIMAL_LAUNCH "Build minimal diagnostic launch (no UI/Metal)" OFF)
 
 # Shared core/loader/platform-agnostic sources
 set(OUTLAST_CORE_SOURCES
@@ -86,6 +87,9 @@ if(OUTLAST_BUILD_IOS_APP AND IOS)
     add_executable(OutlastPort MACOSX_BUNDLE ${OUTLAST_IOS_SOURCES})
     target_include_directories(OutlastPort PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(OutlastPort PRIVATE OUTLAST_IOS_APP=1)
+    if(OUTLAST_MINIMAL_LAUNCH)
+        target_compile_definitions(OutlastPort PRIVATE OUTLAST_MINIMAL_LAUNCH=1)
+    endif()
 
     set_target_properties(OutlastPort PROPERTIES
         MACOSX_BUNDLE TRUE

@@ -57,6 +57,18 @@ workflows:
           lipo -info "$APP/OutlastPort"
           otool -L "$APP/OutlastPort" | head -n 40
 
+      - name: Ad-hoc sign app bundle
+        script: |
+          set -euo pipefail
+          APP=$(find build/ios -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "ERROR: OutlastPort.app not found"
+            exit 1
+          fi
+          /usr/bin/codesign --force --deep --sign - --generate-entitlement-der "$APP"
+          /usr/bin/codesign --verify --deep --strict "$APP"
+          /usr/bin/codesign -dv "$APP" 2>&1 | head -n 20
+
       - name: Package unsigned IPA
         script: |
           set -euo pipefail
@@ -80,3 +92,47 @@ workflows:
     artifacts:
       - OutlastPort-unsigned-arm64.ipa
       - OutlastPort-unsigned-arm64.ipa.sha256
+
+  ios-diag-minimal:
+    name: OutlastPort Minimal Diagnostic Launch
+    max_build_duration: 20
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    triggering:
+      events: []
+    scripts:
+      - name: Configure minimal diagnostic build
+        script: |
+          cmake -S . -B build/diag \
+            -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            -DOUTLAST_BUILD_IOS_APP=ON \
+            -DOUTLAST_BUILD_INSPECTOR=OFF \
+            -DOUTLAST_MINIMAL_LAUNCH=ON
+      - name: Build and ad-hoc sign
+        script: |
+          set -euo pipefail
+          cmake --build build/diag --config Release --target OutlastPort -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          APP=$(find build/diag -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          /usr/bin/codesign --force --deep --sign - --generate-entitlement-der "$APP"
+          /usr/bin/codesign --verify --deep --strict "$APP"
+          ls -la "$APP"
+      - name: Package diagnostic IPA
+        script: |
+          set -euo pipefail
+          APP=$(find build/diag -type d -name "OutlastPort.app" -not -path "*/Index.noindex/*" | head -n 1)
+          rm -rf build/ipa-diag
+          mkdir -p build/ipa-diag/Payload
+          cp -R "$APP" build/ipa-diag/Payload/
+          (cd build/ipa-diag && zip -qry ../OutlastPort-diag-minimal.ipa Payload)
+          cp build/OutlastPort-diag-minimal.ipa OutlastPort-diag-minimal.ipa
+          ls -lh OutlastPort-diag-minimal.ipa
+    artifacts:
+      - OutlastPort-diag-minimal.ipa

@@ -909,6 +909,19 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
     @try {
         std::string docs = SafeDocumentsPath();
         BootTrace("didFinishLaunching: enter");
+#if defined(OUTLAST_MINIMAL_LAUNCH)
+        self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+        UIViewController* vc = [UIViewController new];
+        vc.view.backgroundColor = [UIColor blackColor];
+        UILabel* l = [[UILabel alloc] initWithFrame:CGRectMake(30, 100, 300, 60)];
+        l.textColor = [UIColor whiteColor];
+        l.text = @"DIAG OK";
+        [vc.view addSubview:l];
+        self.window.rootViewController = vc;
+        [self.window makeKeyAndVisible];
+        BootTrace("didFinishLaunching: DIAG OK");
+        return YES;
+#else
         try { outlast::platform::EnsureDirectory(docs); } catch (...) {}
         try { outlast::Logger::Init(SafeDocumentsFile("outlast_port.log").c_str()); } catch (...) {}
         OL_LOGI("app", "Outlast iOS wrapper (Phase 1 UI) launching. docs=%s", docs.c_str());
@@ -925,6 +938,7 @@ static NSString* S(const std::string& s) { return [NSString stringWithUTF8String
         [self.window makeKeyAndVisible];
         BootTrace("didFinishLaunching: visible");
         return YES;
+#endif
     } @catch (NSException* ex) {
         NSLog(@"Launch exception: %@", ex);
         BootTrace("didFinishLaunching: NSException");
